@@ -11,6 +11,7 @@ const $ = (s) => document.querySelector(s);
 const el = {
   stage: $('#stage'), art: $('#art'), artGlow: $('#artGlow'), title: $('#title'), artist: $('#artist'),
   lyrics: $('#lyrics'), inner: $('#lyricsInner'), note: $('#note'),
+  pop: $('#wordPop'), wpPrev: $('#wpPrev'), wpCur: $('#wpCur'), wpWord: $('#wpWord'), wpNext: $('#wpNext'),
   seek: $('#seek'), tCur: $('#tCur'), tDur: $('#tDur'),
   btnPlay: $('#btnPlay'), btnPrev: $('#btnPrev'), btnNext: $('#btnNext'),
   btnSearch: $('#btnSearch'), btnBeat: $('#btnBeat'), btnLayout: $('#btnLayout'), btnFs: $('#btnFs'), btnSettings: $('#btnSettings'),
@@ -38,6 +39,8 @@ const S = {
   nodes: [],
   idx: -2,
   wIdx: -1,
+  flat: [], // every word in the song with its start time, for the one-word view
+  pk: null,
   anchorMs: 0, // playback position at anchorAt
   anchorAt: 0,
   playing: false,
@@ -108,6 +111,9 @@ function clearLyrics(msg) {
   S.nodes = [];
   S.idx = -2;
   S.wIdx = -1;
+  S.flat = [];
+  S.pk = null;
+  el.wpPrev.textContent = el.wpWord.textContent = el.wpNext.textContent = '';
   el.inner.innerHTML = '';
   el.inner.style.transform = '';
   note(msg);
@@ -139,6 +145,10 @@ function renderLyrics(ly) {
       if (seekable) d.addEventListener('click', () => seekTo(ln.t * 1000 - S.offsetMs));
     }
     frag.appendChild(d);
+  });
+  S.lines.forEach((ln) => {
+    if (ln.gap) return;
+    ln.words.forEach((w, k) => S.flat.push({ w, s: ln.t + ln.ws[k] * ln.dur, end: ln.t + ln.dur }));
   });
   el.inner.appendChild(frag);
   S.nodes = [...el.inner.children];
@@ -183,9 +193,53 @@ function layoutScroll(instant = false) {
   }
 }
 
+// One word at a time: the current word pops in large and glowing, the word before it
+// sits above and the word after it below, both small.
+function retrigger(node, cls) {
+  node.classList.remove(cls);
+  void node.offsetWidth;
+  node.classList.add(cls);
+}
+
+function popFrame(t) {
+  if (cfg.view !== 'pop' || !S.flat.length) return;
+  const f = S.flat;
+  let lo = 0;
+  let hi = f.length - 1;
+  let k = -1;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    if (f[m].s <= t) {
+      k = m;
+      lo = m + 1;
+    } else hi = m - 1;
+  }
+  const cur = f[k];
+  const idle = !cur || t > cur.end + 0.5; // instrumental break: let the word fade out
+  const key = `${idle ? 'i' : 'w'}${k}`;
+  if (key === S.pk) return;
+  S.pk = key;
+  const next = f[k + 1];
+  el.wpNext.textContent = next ? next.w : '';
+  if (idle) {
+    el.wpPrev.textContent = '';
+    el.wpCur.classList.add('idle');
+    return;
+  }
+  el.wpCur.classList.remove('idle');
+  el.wpPrev.textContent = f[k - 1] ? f[k - 1].w : '';
+  el.wpWord.textContent = cur.w;
+  const n = cur.w.length;
+  el.wpCur.style.setProperty('--fit', n <= 7 ? '1' : n <= 10 ? '0.8' : '0.62');
+  retrigger(el.wpCur, 'pop');
+  retrigger(el.wpPrev, 'tick');
+  retrigger(el.wpNext, 'tick');
+}
+
 function lyricsFrame() {
   if (!S.lines.length) return;
   const t = (currentPos() + S.offsetMs) / 1000;
+  popFrame(t);
   const i = findLineIndex(S.lines, t);
   if (i !== S.idx) {
     S.idx = i;
@@ -563,6 +617,7 @@ const DEFAULTS = {
   size: 1,
   font: 'bricolage',
   align: 'auto',
+  view: 'pop', // 'pop' = one word at a time, 'lines' = classic full lines
 };
 
 const BACKGROUNDS = [['flow', 'Flowing'], ['aurora', 'Aurora'], ['spotlight', 'Spotlight'], ['art', 'Album blur'], ['solid', 'Solid']];
@@ -628,6 +683,8 @@ function applyCfg() {
   r.setProperty('--lyric-weight', String(f.w));
   r.setProperty('--lyric-track', f.track);
   el.stage.dataset.align = cfg.align;
+  el.stage.dataset.view = cfg.view;
+  S.pk = null;
   layoutScroll(true);
   refreshStyleUI();
 }
@@ -748,6 +805,9 @@ function buildStylePanel() {
   slider(g3, 'speed', 'Motion speed', 0.3, 2, 0.05, pct);
   g3.append(spacer(12));
   slider(g3, 'glow', 'Glow', 0, 2, 0.05, pct);
+
+  const g0 = group('Lyrics view');
+  chipRow(g0, 'view', [['pop', 'Word pop'], ['lines', 'Full lines']]);
 
   const g4 = group('Lyrics text');
   slider(g4, 'size', 'Size', 0.7, 1.5, 0.05, pct);
@@ -1062,6 +1122,7 @@ function bindUI() {
       case 's': case 'S': case '/': e.preventDefault(); openSearch(); break;
       case 'b': case 'B': el.beatMenu.hidden = !el.beatMenu.hidden; break;
       case 'l': case 'L': el.btnLayout.click(); break;
+      case 'w': case 'W': cfg.view = cfg.view === 'pop' ? 'lines' : 'pop'; saveCfg(); applyCfg(); toast(cfg.view === 'pop' ? 'Word pop view' : 'Full lines view'); break;
       case '[': nudgeOffset(-250); break;
       case ']': nudgeOffset(250); break;
       case 'ArrowRight': skip(1); break;
@@ -1106,6 +1167,7 @@ function frame(now) {
     S.lastPulse = pv;
     S.nodes[S.idx]?.style.setProperty('--pulse', String(pv));
     el.artGlow.style.setProperty('--pulse', String(pv));
+    el.pop.style.setProperty('--pulse', String(pv));
   }
   requestAnimationFrame(frame);
 }
