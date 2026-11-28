@@ -7,7 +7,7 @@
   <title>Lumen</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,800&family=Space+Grotesk:wght@700&family=Caveat:wght@700&family=Poppins:wght@700&family=Montserrat:wght@800&family=Playfair+Display:wght@800&family=Syne:wght@800&family=Outfit:wght@700&family=Archivo+Black&family=Bebas+Neue&family=Pacifico&family=Righteous&family=Space+Mono:wght@700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=DM+Sans:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,800&family=Space+Grotesk:wght@700&family=Caveat:wght@700&family=Poppins:wght@700&family=Montserrat:wght@800&family=Playfair+Display:wght@800&family=Syne:wght@800&family=Outfit:wght@700&family=Archivo+Black&family=Bebas+Neue&family=Pacifico&family=Righteous&family=Space+Mono:wght@700&family=Atkinson+Hyperlegible:wght@400;700&family=Lexend:wght@600&display=swap" rel="stylesheet">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="/css/style.css">
 </head>
@@ -25,6 +25,9 @@
       <button class="icon" id="btnLists" title="Playlists (P)" aria-label="Playlists">
         <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h11M4 11h11M4 16h6"/><path d="M19 13v6"/><circle cx="17" cy="19" r="2"/></svg>
       </button>
+      <button class="icon" id="btnLib" title="Favourites and recent (H)" aria-label="Favourites and recent">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M12 20s-7-4.6-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.4-7 10-7 10z"/></svg>
+      </button>
       <button class="icon" id="btnStyle" title="Customise (C)" aria-label="Customise">
         <svg class="ico" viewBox="0 0 24 24"><path d="M12 3C7 3 3 6.6 3 11c0 3.3 2.5 5 5 5h1.5a1.5 1.5 0 0 1 1 2.6 1.5 1.5 0 0 0 1.1 2.4C17 21 21 17 21 12c0-5-4-9-9-9z"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="7.5" r="1"/><circle cx="16" cy="10" r="1"/></svg>
       </button>
@@ -33,6 +36,9 @@
       </button>
       <button class="icon" id="btnLayout" title="Switch layout (L)" aria-label="Switch layout">
         <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg>
+      </button>
+      <button class="icon" id="btnAmbient" title="Ambient mode (A)" aria-label="Ambient mode">
+        <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg>
       </button>
       <button class="icon" id="btnFs" title="Full screen (F)" aria-label="Full screen">
         <svg class="ico" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
@@ -45,6 +51,10 @@
 
   <main class="stage" id="stage" data-layout="split">
     <section class="now">
+      <div class="amb" id="amb" aria-hidden="true">
+        <div class="amb-clock" id="ambClock"></div>
+        <div class="amb-date" id="ambDate"></div>
+      </div>
       <div class="art-wrap">
         <div class="art-glow" id="artGlow"></div>
         <img id="art" alt="Album art">
@@ -52,7 +62,11 @@
       <div class="meta">
         <h1 id="title">Nothing playing</h1>
         <p id="artist"></p>
+        <button class="icon fav" id="btnFav" title="Add to favourites (V)" aria-label="Add to favourites" aria-pressed="false">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M12 20s-7-4.6-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.4-7 10-7 10z"/></svg>
+        </button>
       </div>
+      <p class="amb-line" id="ambLine" aria-hidden="true"></p>
     </section>
 
     <section class="lyrics" id="lyrics" aria-live="off">
@@ -61,10 +75,21 @@
         <div class="wp-prev" id="wpPrev"></div>
         <div class="wp-cur" id="wpCur"><span class="wp-word" id="wpWord"></span></div>
         <div class="wp-next" id="wpNext"></div>
+        <div class="wp-tr" id="wpTr"></div>
+        <div class="wp-dots" id="wpDots"><i></i><i></i><i></i></div>
       </div>
       <p class="note" id="note"></p>
     </section>
   </main>
+
+  <div class="syncbar" id="syncBar" hidden>
+    <p id="syncText">Tap along to the words.</p>
+    <button class="primary" id="syncTap">Tap (Space)</button>
+    <button class="ghost" id="syncUndo">Undo</button>
+    <button class="ghost" id="syncReset">Reset</button>
+    <button class="ghost" id="syncDone">Done</button>
+    <button class="ghost" id="syncCancel">Cancel</button>
+  </div>
 
   <footer class="bar">
     <div class="progress">
@@ -113,6 +138,20 @@
       </button>
     </div>
     <div class="panel-body" id="listBody"></div>
+  </aside>
+
+  <aside class="panel" id="libPanel" aria-label="Favourites and recent">
+    <div class="panel-head">
+      <h2 class="panel-title">Library</h2>
+      <button class="icon" id="closeLib" aria-label="Close library">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="chips libtabs">
+      <button class="chip" data-tab="favs" aria-pressed="true">Favourites</button>
+      <button class="chip" data-tab="recent" aria-pressed="false">Recent</button>
+    </div>
+    <div class="panel-body" id="libBody"></div>
   </aside>
 
   <aside class="panel" id="stylePanel" aria-label="Customise">
