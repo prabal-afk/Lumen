@@ -331,13 +331,19 @@ function dotsFrame(t, idle, nextW) {
 // away above and below, and the next word waits in a highlight box. Rows glide between slots.
 
 const FE = { rows: new Map(), pk: null };
-const FE_SLOT = {
-  '-2': { y: -1.75, s: 0.25, o: 0.42 },
-  '-1': { y: -1.1, s: 0.44, o: 1 },
-  '0': { y: 0, s: 1, o: 0.95 },
-  '1': { y: 0.98, s: 0.44, o: 1 },
-  '2': { y: 1.55, s: 0.25, o: 0.42 },
-};
+// Where a word sits on the lens, by how far it is from the word being sung (-2 .. +2).
+function feSlot(off) {
+  const a = Math.abs(off);
+  if (a > (Number(cfg.feDepth) || 2)) return off > 0 ? { y: 2.3, s: 0.12, o: 0 } : { y: -2.5, s: 0.12, o: 0 };
+  if (a === 0) return { y: 0, s: 1, o: 0.95 };
+  const near = cfg.feLens;
+  const far = near * 0.57;
+  // spacing follows the sizes so words never overlap, whatever the lens strength
+  const y1 = off > 0 ? 0.55 + 0.55 * near + 0.15 : 0.62 + 0.55 * near + 0.24;
+  if (a === 1) return { y: off > 0 ? y1 : -y1, s: near, o: 1 };
+  const y2 = y1 + 0.55 * near + 0.55 * far + 0.2;
+  return { y: off > 0 ? y2 : -y2, s: far, o: 0.42 };
+}
 
 function feReset() {
   FE.rows.forEach((r) => clearTimeout(r._rm));
@@ -350,14 +356,50 @@ function feReset() {
 // A steady pseudo-random sideways nudge per word, so the stack feels like a collage and not a column.
 const feX = (i) => ((Math.imul(i + 7, 2654435761) >>> 0) % 1000 / 1000 - 0.5) * 0.9;
 
+// Shrink a word just enough to stay inside the lens, however large the text is set.
+function feFitRow(row) {
+  const w = el.fisheye.clientWidth;
+  if (!w) return;
+  const fs = parseFloat(getComputedStyle(el.fisheye).fontSize) || 80;
+  const room = (w - 2 * Math.abs(row._x) * cfg.feSpread * fs) * 0.94;
+  const est = ([...row._w].length * 0.6 + (row._em ? 0.95 : 0)) * fs;
+  row.style.setProperty('--fit', String(Math.max(0.4, Math.min(1, room / est)).toFixed(3)));
+}
+
 function feApply(row, off) {
-  const slot = FE_SLOT[off] || (off > 0 ? { y: 2.3, s: 0.12, o: 0 } : { y: -2.5, s: 0.12, o: 0 });
-  row.style.setProperty('--y', String(slot.y));
-  row.style.setProperty('--s', String(slot.s));
+  const slot = feSlot(off);
+  row._off = off;
+  row.style.setProperty('--y', slot.y.toFixed(3));
+  row.style.setProperty('--s', slot.s.toFixed(3));
   row.style.setProperty('--o', String(slot.o));
   row.classList.toggle('cur', off === 0);
   row.classList.toggle('prev', off === -1);
   row.classList.toggle('next', off === 1);
+}
+
+// The chosen text size is a wish, not a promise: if it would push the outer words off the edge of the
+// lens area, scale it back just enough that every word stays in view.
+function feSizeVar() {
+  const box = el.fisheye;
+  box.style.setProperty('--fe-size', '1');
+  const base = parseFloat(getComputedStyle(box).fontSize) || 80;
+  const h = box.clientHeight;
+  let ext = 0;
+  for (let off = -(Number(cfg.feDepth) || 2); off <= (Number(cfg.feDepth) || 2); off++) {
+    if (!off) continue;
+    const sl = feSlot(off);
+    ext = Math.max(ext, Math.abs(sl.y) + 0.6 * sl.s);
+  }
+  const limit = h ? (h * 0.46) / (ext * cfg.feGap * base) : cfg.feSize;
+  box.style.setProperty('--fe-size', Math.min(cfg.feSize, Math.max(0.5, limit)).toFixed(3));
+}
+
+// Settings changed: move the existing words to their new places without rebuilding them.
+function feRelayout() {
+  FE.rows.forEach((row) => {
+    feApply(row, row._off);
+    feFitRow(row);
+  });
 }
 
 function feMake(i, from) {
@@ -380,12 +422,13 @@ function feMake(i, from) {
     row.classList.add(i % 2 ? 'el' : 'er'); // stickers alternate sides
   }
   row.append(inner);
-  const n = [...f.w].length;
-  row.style.setProperty('--fit', String((n <= 7 ? 1 : n <= 10 ? 0.82 : 0.64) * (em ? 0.9 : 1)));
-  row.style.setProperty('--x', feX(i).toFixed(3));
-  feApply(row, from); // start out of sight, then glide into place
+  row._w = f.w;
+  row._em = !!em;
+  row._x = feX(i);
+  row.style.setProperty('--x', row._x.toFixed(3));
   el.fisheye.append(row);
-  void row.offsetWidth;
+  feFitRow(row);
+  void row.offsetWidth; // start out of sight, then glide into place
   return row;
 }
 
@@ -412,7 +455,8 @@ function fisheyeFrame(t) {
   fillTr(el.feTr, idle ? -1 : cur.li);
 
   const want = new Set();
-  for (let off = -2; off <= 2; off++) {
+  const depth = Number(cfg.feDepth) || 2;
+  for (let off = -depth; off <= depth; off++) {
     const i = k + off;
     if (i < 0 || i >= f.length) continue;
     want.add(i);
@@ -1220,6 +1264,13 @@ const DEFAULTS = {
   align: 'auto',
   view: 'pop', // 'pop' = one word at a time, 'fisheye' = lens of words, 'lines' = classic full lines
   emoji: 'on', // emoji stickers beside matching words
+  feSize: 1, // fisheye: size of the word being sung
+  feLens: 0.44, // fisheye: how big the neighbouring words are (smaller = stronger lens)
+  feGap: 1, // fisheye: spacing between words
+  feSpread: 1, // fisheye: sideways scatter
+  feEmoji: 1, // size of emoji stickers
+  feBox: 'on', // fisheye: highlight box on the next word
+  feDepth: '2', // fisheye: words shown each side of the one being sung
   pstyle: 'pop', // word pop animation: pop, bounce, wave, glitch, fade, type
   tlang: 'off', // translated line: off or a language code
   roman: 'off', // romanised line for songs in other scripts
@@ -1313,7 +1364,19 @@ function applyCfg() {
   document.body.dataset.contrast = cfg.contrast;
   document.body.dataset.reduce = cfg.reduce;
   S.pk = null;
-  feReset();
+  const fs = el.fisheye.style;
+  fs.setProperty('--fe-gap', String(cfg.feGap));
+  fs.setProperty('--fe-spread', String(cfg.feSpread));
+  r.setProperty('--emoji', String(cfg.feEmoji));
+  el.fisheye.dataset.box = cfg.feBox;
+  feSizeVar();
+  if (S.feEmojiOn !== cfg.emoji) {
+    S.feEmojiOn = cfg.emoji; // stickers are built into each word, so a change rebuilds them
+    feReset();
+  } else {
+    feRelayout();
+    FE.pk = null; // lets a change of depth add or remove words
+  }
   if (S.lines.length) {
     if (tlTarget() !== S.tlKey) loadTranslations();
     else paintTranslations();
@@ -1445,6 +1508,17 @@ function buildStylePanel() {
   chipRow(g0, 'emoji', [['on', 'Emoji stickers'], ['off', 'No emoji']]);
   g0.append(spacer(12));
   chipRow(g0, 'pstyle', PSTYLES);
+
+  const gF = group('Fisheye lens');
+  slider(gF, 'feSize', 'Lens text size', 0.6, 1.6, 0.05, pct);
+  slider(gF, 'feLens', 'Neighbour word size', 0.25, 0.8, 0.01, pct);
+  slider(gF, 'feGap', 'Spacing', 0.6, 1.5, 0.05, pct);
+  slider(gF, 'feSpread', 'Sideways scatter', 0, 1.6, 0.05, pct);
+  slider(gF, 'feEmoji', 'Emoji size', 0.5, 1.5, 0.05, pct);
+  gF.append(spacer(10));
+  chipRow(gF, 'feBox', [['on', 'Highlight box'], ['off', 'No box']]);
+  gF.append(spacer(10));
+  chipRow(gF, 'feDepth', [['1', '1 word each side'], ['2', '2 words each side']]);
 
   const gT = group('Translation');
   chipRow(gT, 'tlang', LANGS);
@@ -1892,6 +1966,11 @@ function bindUI() {
     if (!document.hidden && !S.demo && sp.isSignedIn()) poll();
   });
   addEventListener('online', () => !S.demo && sp.isSignedIn() && poll());
+  addEventListener('resize', () => {
+    if (cfg.view !== 'fisheye') return;
+    feSizeVar();
+    feRelayout();
+  });
   el.btnAmbient.addEventListener('click', toggleAmbient);
   el.btnLib.addEventListener('click', toggleLib);
   el.closeLib.addEventListener('click', closeLib);
