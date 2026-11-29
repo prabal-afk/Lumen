@@ -1,12 +1,13 @@
 // Lumen: ties Spotify, lyrics, the gradient and the UI together.
 
 import * as sp from './spotify.js';
-import { fetchLyrics, buildFromLRC, findLineIndex } from './lyrics.js';
+import { fetchLyrics, buildFromLRC, findLineIndex, nextVersion } from './lyrics.js';
 import { extractPalette, DEFAULT_PALETTE } from './palette.js';
 import { Background } from './background.js';
 import { BeatListener } from './audio.js';
 import { DEMO_TRACK, DEMO_LRC, makeDemoArt } from './demo.js';
 import { translateLines } from './translate.js';
+import { PlaybackClock } from './clock.js';
 import * as lib from './library.js';
 
 const $ = (s) => document.querySelector(s);
@@ -29,7 +30,7 @@ const el = {
   toast: $('#toast'),
   btnAmbient: $('#btnAmbient'), amb: $('#amb'), ambClock: $('#ambClock'), ambDate: $('#ambDate'), ambLine: $('#ambLine'),
   btnLib: $('#btnLib'), libPanel: $('#libPanel'), libBody: $('#libBody'), closeLib: $('#closeLib'), btnFav: $('#btnFav'),
-  wpTr: $('#wpTr'), wpDots: $('#wpDots'),
+  wpTr: $('#wpTr'), wpDots: $('#wpDots'), wpGlow: $('#wpGlow'),
   syncBar: $('#syncBar'), syncText: $('#syncText'), syncTap: $('#syncTap'), syncUndo: $('#syncUndo'),
   syncReset: $('#syncReset'), syncDone: $('#syncDone'), syncCancel: $('#syncCancel'),
 };
@@ -58,10 +59,13 @@ const S = {
   ambient: false,
   clockTimer: null,
   libTab: 'favs',
-  anchorMs: 0, // playback position at anchorAt
-  anchorAt: 0,
+  endTimer: null, // extra poll timed for the end of the song
+  defaultOffset: Number(localStorage.getItem('lumen.offset') || 0), // timing nudge for songs without their own
+  autoLite: false, // switched on automatically when frames are slow
+  slowFrames: 0,
+  versionHint: null,
   playing: false,
-  offsetMs: Number(localStorage.getItem('lumen.offset') || 0), // nudge lyrics earlier/later
+  offsetMs: Number(localStorage.getItem('lumen.offset') || 0), // nudge lyrics sooner/later (this song)
   layout: localStorage.getItem('lumen.layout') || 'split',
   seeking: false,
   pollTimer: null,
@@ -85,13 +89,14 @@ function toast(msg, ms = 3600) {
   toastTimer = setTimeout(() => el.toast.classList.remove('show'), ms);
 }
 
+const clock = new PlaybackClock();
+
 function currentPos() {
   const tr = S.track;
-  let p = S.anchorMs + (S.playing ? performance.now() - S.anchorAt : 0);
+  let p = clock.pos();
   if (tr) {
     if (S.demo && p >= tr.durationMs) {
-      S.anchorMs = 0;
-      S.anchorAt = performance.now();
+      clock.snap(0, S.playing);
       p = 0;
     }
     p = Math.min(p, tr.durationMs);
@@ -236,6 +241,7 @@ function retrigger(node, cls) {
 }
 
 function fillWord(w) {
+  el.wpGlow.textContent = w;
   el.wpWord.removeAttribute('data-text');
   if (cfg.pstyle === 'wave' || cfg.pstyle === 'type') {
     el.wpWord.textContent = '';
@@ -363,6 +369,8 @@ function setIdle() {
 
 async function setTrack(st) {
   S.track = st;
+  loadOffsetFor(st.id);
+  refreshTiming();
   S.lastSeekV = -1;
   S.lastSec = -1;
   lib.recordPlay(st, []);
@@ -384,7 +392,12 @@ async function setTrack(st) {
   if (st.type !== 'track' || st.isLocal) return note('No lyrics for this one.');
   try {
     const ly = await fetchLyrics(st);
-    if (S.track?.id === id) renderLyrics(ly);
+    if (S.track?.id === id) {
+      renderLyrics(ly);
+      if (ly.type === 'synced' && ly.meta?.deltaSec > 2.5 && !localStorage.getItem(`lumen.ver.${id}`)) {
+        toast('These lyrics may be timed to a different version of the song. Press N to try another.', 7000);
+      }
+    }
   } catch (e) {
     console.warn(e);
     if (S.track?.id === id) note("Couldn't reach the lyrics service. Check your connection.");
@@ -395,32 +408,22 @@ function applyPlayback(st, rtt) {
   if (!st) {
     if (!S.track) setIdle();
     if (S.playing) {
-      S.anchorMs = currentPos();
-      S.anchorAt = performance.now();
+      clock.snap(currentPos(), false);
       S.playing = false;
       syncPlayIcon();
     }
     return;
   }
-  const now = performance.now();
-  const pos = st.progressMs + (st.playing ? rtt / 2 : 0);
   if (!S.track || S.track.id !== st.id) {
-    S.anchorMs = pos;
-    S.anchorAt = now;
+    clock.snap(st.progressMs + (st.playing ? Math.min(rtt / 2, 400) : 0), st.playing);
     S.playing = st.playing;
     setTrack(st);
   } else {
-    const pred = currentPos();
-    const diff = pos - pred;
-    if (S.playing !== st.playing || Math.abs(diff) > 1500) {
-      S.anchorMs = pos; // jumped or changed state: snap
-    } else {
-      S.anchorMs = pred + diff * 0.35; // small drift: ease toward Spotify's number
-    }
-    S.anchorAt = now;
+    clock.observe(st.progressMs, st.playing, rtt);
     S.playing = st.playing;
     S.track.durationMs = st.durationMs;
   }
+  scheduleEndPoll();
   if (st.volume != null && performance.now() - S.volTouched > 3500) {
     S.volume = st.volume;
     el.volume.value = st.volume;
@@ -431,13 +434,25 @@ function applyPlayback(st, rtt) {
   syncPlayIcon();
 }
 
+// Ask Spotify again right when the song should end, so the next song's lyrics start on time.
+function scheduleEndPoll() {
+  clearTimeout(S.endTimer);
+  const tr = S.track;
+  if (!tr || !S.playing || S.demo) return;
+  const left = tr.durationMs - currentPos();
+  if (left > 0 && left < 900000) S.endTimer = setTimeout(poll, left + 450);
+}
+
 async function poll() {
+  if (S.demo) return;
   clearTimeout(S.pollTimer);
   let wait = S.playing ? 2000 : 3500;
   try {
     const t0 = performance.now();
     const st = await sp.getPlayback();
     applyPlayback(st, performance.now() - t0);
+    // The song should have ended but Spotify hasn't moved on yet: look again soon.
+    if (S.track && S.playing && currentPos() >= S.track.durationMs - 150) wait = 700;
   } catch (e) {
     if (e.status === 429) wait = (e.data?.retryAfter || 5) * 1000 + 500;
     else if (e.status === 401 || e.reason === 'NO_TOKEN') return showOverlay('connect');
@@ -449,9 +464,8 @@ async function poll() {
 // ---------- controls ----------
 
 function seekTo(ms) {
-  S.anchorMs = Math.max(0, ms);
-  S.anchorAt = performance.now();
-  if (S.sync.on) syncAlign((S.anchorMs + S.offsetMs) / 1000);
+  clock.snap(Math.max(0, ms), S.playing);
+  if (S.sync.on) syncAlign((clock.pos() + S.offsetMs) / 1000);
   if (S.demo) return;
   sp.seek(ms).then(() => setTimeout(poll, 600)).catch(handleErr);
 }
@@ -459,8 +473,7 @@ function seekTo(ms) {
 async function togglePlay() {
   if (!S.track) return;
   const want = !S.playing;
-  S.anchorMs = currentPos();
-  S.anchorAt = performance.now();
+  clock.snap(currentPos(), want);
   S.playing = want;
   syncPlayIcon();
   if (S.demo) return;
@@ -468,6 +481,7 @@ async function togglePlay() {
     await (want ? sp.resume() : sp.pause());
     setTimeout(poll, 700);
   } catch (e) {
+    clock.snap(currentPos(), !want);
     S.playing = !want;
     syncPlayIcon();
     handleErr(e);
@@ -476,8 +490,7 @@ async function togglePlay() {
 
 async function skip(dir) {
   if (S.demo) {
-    S.anchorMs = 0;
-    S.anchorAt = performance.now();
+    clock.snap(0, S.playing);
     return;
   }
   try {
@@ -682,11 +695,64 @@ function wake() {
   }, 3500);
 }
 
+const songOffsetKey = (id) => `lumen.offset.${id}`;
+
+// Each song remembers its own timing nudge; songs without one use the default.
+function loadOffsetFor(id) {
+  const v = id ? localStorage.getItem(songOffsetKey(id)) : null;
+  S.offsetMs = v != null && v !== '' ? Number(v) : S.defaultOffset;
+}
+
+function saveOffset() {
+  try {
+    if (S.track) localStorage.setItem(songOffsetKey(S.track.id), String(S.offsetMs));
+    else {
+      S.defaultOffset = S.offsetMs;
+      localStorage.setItem('lumen.offset', String(S.offsetMs));
+    }
+  } catch {
+    /* storage unavailable: the nudge just won't be remembered */
+  }
+  refreshTiming();
+}
+
+function offsetLabel(ms) {
+  if (!ms) return 'In step with the song';
+  const sec = (Math.abs(ms) / 1000).toFixed(2);
+  return ms > 0 ? `Lyrics ${sec}s sooner` : `Lyrics ${sec}s later`;
+}
+
 function nudgeOffset(delta) {
   S.offsetMs = Math.max(-5000, Math.min(5000, S.offsetMs + delta));
-  localStorage.setItem('lumen.offset', String(S.offsetMs));
-  const s = (S.offsetMs / 1000).toFixed(2);
-  toast(`Lyrics timing: ${S.offsetMs > 0 ? '+' : ''}${s}s ${S.offsetMs > 0 ? '(later)' : S.offsetMs < 0 ? '(earlier)' : ''}`.trim());
+  saveOffset();
+  toast(`${offsetLabel(S.offsetMs)}${S.track ? ' (saved for this song)' : ''}`);
+}
+
+let versionBusy = false;
+async function nextLyricsVersion() {
+  if (S.demo) return toast('Lyric versions work with real songs.');
+  if (!S.track || versionBusy) return;
+  const id = S.track.id;
+  versionBusy = true;
+  try {
+    const r = await nextVersion(S.track);
+    if (S.track?.id !== id) return;
+    if (!r) return toast('No other timed versions of this song were found.');
+    renderLyrics(r.result);
+    const d = r.result.meta?.deltaSec;
+    toast(`Lyrics version ${r.index + 1} of ${r.total}${d != null ? ` · ${d.toFixed(1)}s off this recording` : ''}`, 4200);
+  } catch (e) {
+    console.warn(e);
+    toast("Couldn't load another version. Check your connection.");
+  } finally {
+    versionBusy = false;
+  }
+}
+
+function refreshTiming() {
+  if (!ui.timing) return;
+  ui.timing.input.value = String(S.offsetMs);
+  ui.timing.out.textContent = offsetLabel(S.offsetMs);
 }
 
 // ---------- translation ----------
@@ -816,6 +882,7 @@ function syncFrame() {
   } else {
     el.wpWord.removeAttribute('data-text');
     el.wpWord.textContent = '✓';
+    el.wpGlow.textContent = '';
   }
   retrigger(el.wpCur, 'pop');
   el.syncText.textContent = f[i] ? `Word ${i + 1} of ${f.length}. Tap the moment you hear it.` : 'All words timed. Press Done to save.';
@@ -1033,6 +1100,7 @@ const DEFAULTS = {
   pstyle: 'pop', // word pop animation: pop, bounce, wave, glitch, fade, type
   tlang: 'off', // translated line: off or a language code
   roman: 'off', // romanised line for songs in other scripts
+  perf: 'auto', // 'auto' drops heavy effects if frames get slow; 'smooth' always; 'full' never
   contrast: 'normal',
   reduce: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'on' : 'off',
 };
@@ -1091,6 +1159,17 @@ const effectivePalette = () => (cfg.colorMode === 'custom' ? cfg.custom.map(hexT
 
 const ui = { chips: {}, sliders: {}, swatches: [], customBox: null };
 
+function applyLite() {
+  const on = cfg.perf === 'smooth' || (cfg.perf === 'auto' && S.autoLite);
+  document.body.classList.toggle('lite', on);
+  bg.lite = on;
+  const sc = on ? 0.3 : 0.5;
+  if (bg.scale !== sc) {
+    bg.scale = sc;
+    bg.resize();
+  }
+}
+
 function applyCfg() {
   bg.setStyle(cfg.bg);
   bg.speed = (cfg.reduce === 'on' ? 0.2 : cfg.speed) * (S.ambient ? 0.55 : 1);
@@ -1107,6 +1186,7 @@ function applyCfg() {
   el.stage.dataset.view = S.sync.on ? 'pop' : cfg.view;
   el.stage.dataset.pstyle = cfg.pstyle;
   el.stage.dataset.tr = cfg.tlang !== 'off' || cfg.roman === 'on' ? 'on' : 'off';
+  applyLite();
   document.body.dataset.contrast = cfg.contrast;
   document.body.dataset.reduce = cfg.reduce;
   S.pk = null;
@@ -1250,6 +1330,61 @@ function buildStylePanel() {
   gA.append(spacer(12));
   chipRow(gA, 'reduce', [['off', 'Motion on'], ['on', 'Reduce motion']]);
 
+  const gL = group('Lyrics timing');
+  {
+    const wrap = document.createElement('label');
+    wrap.className = 'sl';
+    const top = document.createElement('span');
+    const name = document.createElement('i');
+    name.style.fontStyle = 'normal';
+    name.textContent = 'This song';
+    const out = document.createElement('b');
+    top.append(name, out);
+    const input = document.createElement('input');
+    input.type = 'range';
+    Object.assign(input, { min: -3000, max: 3000, step: 50 });
+    input.addEventListener('input', () => {
+      S.offsetMs = Number(input.value);
+      saveOffset();
+    });
+    wrap.append(top, input);
+    gL.append(wrap);
+    ui.timing = { input, out };
+    const row = document.createElement('div');
+    row.className = 'chips';
+    const mk = (label, fn) => {
+      const b = document.createElement('button');
+      b.className = 'chip';
+      b.textContent = label;
+      b.addEventListener('click', fn);
+      row.append(b);
+    };
+    mk('Use for all songs', () => {
+      S.defaultOffset = S.offsetMs;
+      try {
+        localStorage.setItem('lumen.offset', String(S.offsetMs));
+      } catch {
+        /* ignore */
+      }
+      toast('Saved as the starting point for every song.');
+    });
+    mk('Reset this song', () => {
+      try {
+        if (S.track) localStorage.removeItem(songOffsetKey(S.track.id));
+      } catch {
+        /* ignore */
+      }
+      S.offsetMs = S.defaultOffset;
+      refreshTiming();
+    });
+    mk('Try another lyrics version', nextLyricsVersion);
+    gL.append(spacer(10), row);
+    refreshTiming();
+  }
+
+  const gP = group('Performance');
+  chipRow(gP, 'perf', [['auto', 'Auto'], ['smooth', 'Always smooth'], ['full', 'Full effects']]);
+
   const g4 = group('Lyrics text');
   slider(g4, 'size', 'Size', 0.7, 1.5, 0.05, pct);
   const sp1 = document.createElement('div');
@@ -1290,7 +1425,8 @@ function toggleStyle() {
 
 // ---------- playlists ----------
 
-const PL = { items: [], hasMore: false, loaded: false, cur: null, tracks: [], tHasMore: false };
+const PL = { items: [], hasMore: false, loaded: false, cur: null, tracks: [], tHasMore: false, blocked: false, queue: [], filter: '', rowsEl: null };
+const LIKED = { id: 'liked', uri: '', name: 'Liked Songs', art: '', liked: true, owner: 'You', count: null };
 
 function plMessage(msg, actionLabel, action) {
   el.listBody.innerHTML = '';
@@ -1326,12 +1462,12 @@ function plRow(img, title, sub, onClick) {
   return b;
 }
 
+const reconnect = () => sp.login().catch((er) => toast(er.message));
+
 function plError(e, retry) {
   if (e?.status === 429) return plMessage('Spotify is busy. Try again in a moment.', 'Try again', retry);
   if (e?.status === 401 || e?.reason === 'NO_TOKEN') return showOverlay('connect');
-  if (e?.status === 403) {
-    return plMessage('Lumen needs your permission to read your playlists.', 'Reconnect Spotify', () => sp.login().catch((er) => toast(er.message)));
-  }
+  if (e?.status === 403) return plMessage('Lumen needs your permission to read your playlists.', 'Reconnect Spotify', reconnect);
   console.warn(e);
   plMessage("Couldn't load playlists. Check your connection.", 'Try again', retry);
 }
@@ -1340,16 +1476,26 @@ function renderPlaylists() {
   PL.cur = null;
   el.listTitle.textContent = 'Playlists';
   el.listBack.classList.add('hide');
-  if (!PL.items.length) return plMessage('No playlists found in your Spotify library.');
   el.listBody.innerHTML = '';
   const rows = document.createElement('div');
   rows.className = 'rows';
+  const likedOk = sp.hasScope('user-library-read');
+  rows.append(
+    plRow('', 'Liked Songs', likedOk ? 'Your saved songs' : 'Tap to allow access', () =>
+      likedOk ? openPlaylist(LIKED) : plMessage('To show your Liked Songs, Lumen needs one more permission. You only do this once.', 'Reconnect Spotify', reconnect)
+    )
+  );
   PL.items.forEach((p) => {
     const n = p.count != null ? `${p.count} songs · ` : '';
-    const sub = p.readable ? `${n}${p.owner}` : `${p.owner} · tap to play`;
-    rows.append(plRow(p.art, p.name, sub, () => (p.readable ? openPlaylist(p) : playPlaylist(p))));
+    rows.append(plRow(p.art, p.name, `${n}${p.owner}`, () => openPlaylist(p)));
   });
   el.listBody.append(rows);
+  if (!PL.items.length) {
+    const m = document.createElement('p');
+    m.className = 'empty';
+    m.textContent = 'No playlists found in your Spotify library.';
+    el.listBody.append(m);
+  }
   if (PL.hasMore) {
     const more = document.createElement('button');
     more.className = 'ghost more';
@@ -1387,6 +1533,66 @@ async function playPlaylist(p, uri) {
   }
 }
 
+// Liked Songs has no playlist link, so play the loaded songs as a list starting from the chosen one.
+async function playLiked(uri) {
+  try {
+    await sp.playUris(PL.tracks.map((t) => t.uri), uri);
+    toast(uri ? 'Playing' : 'Playing your Liked Songs');
+    closeLists();
+    setTimeout(poll, 800);
+  } catch (e) {
+    handleErr(e);
+  }
+}
+
+// For playlists Spotify won't let the app list: start it, then show what's lined up next.
+async function playAndBrowse(p) {
+  try {
+    await sp.playIn(p.uri);
+    toast(`Playing ${p.name}`);
+    setTimeout(poll, 800);
+    PL.queue = [];
+    renderTracks();
+    setTimeout(loadQueue, 1400);
+  } catch (e) {
+    handleErr(e);
+  }
+}
+
+async function loadQueue() {
+  const p = PL.cur;
+  if (!p || !PL.blocked) return;
+  try {
+    const d = await sp.getQueue();
+    if (PL.cur !== p) return;
+    PL.queue = d.queue;
+    renderTracks();
+  } catch (e) {
+    if (e?.status === 429) toast('Spotify is busy. Try again in a moment.');
+    else console.warn(e);
+  }
+}
+
+function trackRow(p, t) {
+  return plRow(t.art, t.name, t.artists, () => (p.liked ? playLiked(t.uri) : playPlaylist(p, t.uri)));
+}
+
+function fillTrackRows() {
+  const box = PL.rowsEl;
+  if (!box) return;
+  const q = PL.filter.trim().toLowerCase();
+  const list = q ? PL.tracks.filter((t) => `${t.name} ${t.artists}`.toLowerCase().includes(q)) : PL.tracks;
+  box.innerHTML = '';
+  if (!list.length) {
+    const m = document.createElement('p');
+    m.className = 'empty';
+    m.textContent = q ? (PL.tHasMore ? 'No match yet. Loading the rest…' : 'No songs match.') : 'No songs to show.';
+    box.append(m);
+    return;
+  }
+  list.forEach((t) => box.append(trackRow(PL.cur, t)));
+}
+
 function renderTracks() {
   const p = PL.cur;
   el.listBody.innerHTML = '';
@@ -1394,21 +1600,58 @@ function renderTracks() {
   actions.className = 'pl-actions';
   const play = document.createElement('button');
   play.className = 'primary';
-  play.textContent = 'Play playlist';
-  play.addEventListener('click', () => playPlaylist(p));
+  play.textContent = PL.blocked ? 'Play it and browse what is next' : p.liked ? 'Play Liked Songs' : 'Play playlist';
+  play.addEventListener('click', () => (PL.blocked ? playAndBrowse(p) : p.liked ? playLiked() : playPlaylist(p)));
   actions.append(play);
   el.listBody.append(actions);
+
+  if (PL.blocked) {
+    const m = document.createElement('p');
+    m.className = 'empty';
+    m.textContent = PL.queue.length
+      ? 'Spotify only lets Lumen list the songs of playlists you own or share. Here is what is coming up next in this one. Tap a song to jump to it.'
+      : "Spotify only lets Lumen list the songs of playlists you own or share. You can still play it, and Lumen will show what's coming up next.";
+    el.listBody.append(m);
+    if (PL.queue.length) {
+      const rows = document.createElement('div');
+      rows.className = 'rows';
+      PL.queue.forEach((t) => rows.append(plRow(t.art, t.name, t.artists, () => playPlaylist(p, t.uri))));
+      el.listBody.append(rows);
+      const refresh = document.createElement('button');
+      refresh.className = 'ghost more';
+      refresh.textContent = 'Refresh';
+      refresh.addEventListener('click', loadQueue);
+      el.listBody.append(refresh);
+    }
+    return;
+  }
+
   if (!PL.tracks.length) {
     const m = document.createElement('p');
     m.className = 'empty';
-    m.textContent = 'No songs to show. You can still play the playlist.';
+    m.textContent = p.liked ? 'No liked songs yet.' : 'No songs to show. You can still play the playlist.';
     el.listBody.append(m);
     return;
   }
-  const rows = document.createElement('div');
-  rows.className = 'rows';
-  PL.tracks.forEach((t) => rows.append(plRow(t.art, t.name, t.artists, () => playPlaylist(p, t.uri))));
-  el.listBody.append(rows);
+  if (PL.tracks.length > 6 || PL.tHasMore) {
+    const f = document.createElement('input');
+    f.type = 'search';
+    f.className = 'plfilter';
+    f.placeholder = 'Filter songs';
+    f.autocomplete = 'off';
+    f.spellcheck = false;
+    f.value = PL.filter;
+    f.addEventListener('input', () => {
+      PL.filter = f.value;
+      fillTrackRows();
+      if (PL.filter.trim() && PL.tHasMore) loadAllTracks();
+    });
+    el.listBody.append(f);
+  }
+  PL.rowsEl = document.createElement('div');
+  PL.rowsEl.className = 'rows';
+  el.listBody.append(PL.rowsEl);
+  fillTrackRows();
   if (PL.tHasMore) {
     const more = document.createElement('button');
     more.className = 'ghost more';
@@ -1418,26 +1661,56 @@ function renderTracks() {
   }
 }
 
+function fetchTracks(p, offset) {
+  return p.liked ? sp.getLiked(offset) : sp.getPlaylistTracks(p.id, offset);
+}
+
+// Filtering needs the whole playlist, so fetch the remaining pages (up to a sensible cap).
+let loadingAll = false;
+async function loadAllTracks() {
+  const p = PL.cur;
+  if (!p || loadingAll) return;
+  loadingAll = true;
+  try {
+    while (PL.cur === p && PL.tHasMore && PL.tracks.length < 600) {
+      const d = await fetchTracks(p, PL.tracks.length);
+      if (PL.cur !== p) return;
+      PL.tracks.push(...d.tracks);
+      PL.tHasMore = d.hasMore;
+      fillTrackRows();
+    }
+  } catch (e) {
+    console.warn(e);
+  } finally {
+    loadingAll = false;
+  }
+  if (PL.cur === p) renderTracks();
+}
+
 async function loadTracks(reset) {
   const p = PL.cur;
   if (reset) {
     PL.tracks = [];
     PL.tHasMore = false;
+    PL.blocked = false;
+    PL.queue = [];
+    PL.filter = '';
     plMessage('Loading songs…');
   }
   try {
-    const d = await sp.getPlaylistTracks(p.id, PL.tracks.length);
+    const d = await fetchTracks(p, PL.tracks.length);
     if (PL.cur !== p) return;
     PL.tracks.push(...d.tracks);
     PL.tHasMore = d.hasMore;
     renderTracks();
   } catch (e) {
     if (PL.cur !== p) return;
-    if (e?.status === 403 || e?.status === 404) {
+    if (!p.liked && (e?.status === 403 || e?.status === 404)) {
+      // Not a playlist the app may list: offer to play it and browse the queue instead.
       PL.tracks = [];
       PL.tHasMore = false;
-      renderTracks();
-      return toast("Spotify doesn't let apps in development mode list this playlist's songs.", 5200);
+      PL.blocked = true;
+      return renderTracks();
     }
     plError(e, () => loadTracks(reset));
   }
@@ -1489,6 +1762,10 @@ function bindUI() {
   el.closeStyle.addEventListener('click', closeStyle);
   el.closeSearch.addEventListener('click', closeSearch);
   el.btnFs.addEventListener('click', toggleFullscreen);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !S.demo && sp.isSignedIn()) poll();
+  });
+  addEventListener('online', () => !S.demo && sp.isSignedIn() && poll());
   el.btnAmbient.addEventListener('click', toggleAmbient);
   el.btnLib.addEventListener('click', toggleLib);
   el.closeLib.addEventListener('click', closeLib);
@@ -1593,6 +1870,7 @@ function bindUI() {
     switch (e.key) {
       case ' ': e.preventDefault(); togglePlay(); break;
       case 'a': case 'A': toggleAmbient(); break;
+      case 'n': case 'N': nextLyricsVersion(); break;
       case 'h': case 'H': toggleLib(); break;
       case 'v': case 'V': toggleFav(); break;
       case 't': case 'T': enterSync(); break;
@@ -1622,8 +1900,18 @@ const eff = { level: 0, bass: 0, pulse: 0 }; // the beat after the strength sett
 let last = performance.now();
 let lastVars = 0;
 function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
+  const raw = now - last;
+  const dt = Math.min(0.1, raw / 1000);
   last = now;
+  // If the screen keeps dropping below ~30 fps, quietly switch to a lighter look.
+  if (cfg.perf === 'auto' && !S.autoLite && !document.hidden && raw < 1000) {
+    S.slowFrames = raw > 34 ? S.slowFrames + 1 : Math.max(0, S.slowFrames - 0.5);
+    if (S.slowFrames > 45) {
+      S.autoLite = true;
+      applyLite();
+      toast('Switched to smooth mode to keep the lyrics steady. Change it in Customise → Performance.', 6500);
+    }
+  }
   beat.update(dt);
   const k = cfg.reduce === 'on' ? 0 : cfg.beat;
   eff.level = Math.min(1, beat.level * k);
@@ -1640,7 +1928,8 @@ function frame(now) {
   lyricsFrame();
   updateProgress();
 
-  const pv = Math.round(eff.pulse * 50) / 50;
+  let pv = Math.round(eff.pulse * 20) / 20; // fewer, coarser steps: each one repaints the glow
+  if (pv < 0.05) pv = 0;
   if (pv !== S.lastPulse) {
     S.lastPulse = pv;
     S.nodes[S.idx]?.style.setProperty('--pulse', String(pv));
@@ -1658,8 +1947,7 @@ function startDemo() {
   el.btnBeat.classList.add('on');
   const art = makeDemoArt();
   S.track = { ...DEMO_TRACK, art, artSmall: art };
-  S.anchorMs = 0;
-  S.anchorAt = performance.now();
+  clock.snap(0, true);
   S.playing = true;
   syncPlayIcon();
   el.title.textContent = DEMO_TRACK.name;

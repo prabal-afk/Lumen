@@ -1,7 +1,7 @@
 // Lyrics: fetch from the local /api/lyrics (which asks LRCLIB), parse LRC timestamps,
 // and work out per-word timing so words can light up one at a time.
 
-import { lookupLyrics } from './lrclib.js';
+import { lookupLyrics, lookupVersions, lookupById } from './lrclib.js';
 
 const STAMP = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
 const WORD_TAG = /<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g;
@@ -75,29 +75,78 @@ function buildFromPlain(text, durationSec) {
   return { type: 'plain', lines };
 }
 
-export async function fetchLyrics(track) {
-  if (cache.has(track.id)) return cache.get(track.id);
-  const durationSec = Math.round(track.durationMs / 1000);
-  const q = { track: track.name, artist: track.artists[0] || '', album: track.album || '', duration: durationSec };
-  let d;
-  try {
-    d = await lookupLyrics(q); // straight from LRCLIB, works on any static host
-  } catch (e) {
-    // If the browser blocked the direct call, try the optional local server.
-    const res = await fetch(`/api/lyrics?${new URLSearchParams(q)}`).catch(() => null);
-    if (!res || !res.ok) throw e;
-    d = await res.json();
-  }
+const versions = new Map(); // track id -> { list, idx } of alternative timed versions
+const verKey = (id) => `lumen.ver.${id}`;
 
+function lyricQuery(track) {
+  return { track: track.name, artist: track.artists[0] || '', album: track.album || '', duration: Math.round(track.durationMs / 1000) };
+}
+
+function toResult(d, track) {
+  const durationSec = Math.round(track.durationMs / 1000);
   let result;
   if (d.instrumental) result = { type: 'instrumental', lines: [] };
   else if (d.synced) result = buildFromLRC(d.synced, durationSec);
   else if (d.plain) result = buildFromPlain(d.plain, durationSec);
   else result = { type: 'none', lines: [] };
-
   if (result.type === 'none' && d.plain) result = buildFromPlain(d.plain, durationSec);
+  // How far the lyrics' recording is from this one: a big gap usually means a different version.
+  result.meta = {
+    id: d.id ?? null,
+    deltaSec: d.duration != null ? Math.abs(d.duration - track.durationMs / 1000) : null,
+  };
+  return result;
+}
+
+export async function fetchLyrics(track) {
+  if (cache.has(track.id)) return cache.get(track.id);
+  const q = lyricQuery(track);
+  let d = null;
+
+  // A version the person picked earlier for this song wins.
+  let saved = null;
+  try {
+    saved = localStorage.getItem(verKey(track.id));
+  } catch {
+    /* ignore */
+  }
+  if (saved) d = await lookupById(saved).catch(() => null);
+
+  if (!d) {
+    try {
+      d = await lookupLyrics(q); // straight from LRCLIB, works on any static host
+    } catch (e) {
+      // If the browser blocked the direct call, try the optional local server.
+      const res = await fetch(`/api/lyrics?${new URLSearchParams(q)}`).catch(() => null);
+      if (!res || !res.ok) throw e;
+      d = await res.json();
+    }
+  }
+  const result = toResult(d, track);
   cache.set(track.id, result);
   return result;
+}
+
+// Switch to the next timed version of this song's lyrics. Returns null if there is nothing else to try.
+export async function nextVersion(track) {
+  let v = versions.get(track.id);
+  if (!v) {
+    const list = await lookupVersions(lyricQuery(track));
+    const curId = cache.get(track.id)?.meta?.id;
+    v = { list, idx: list.findIndex((x) => x.id === curId) };
+    versions.set(track.id, v);
+  }
+  if (v.list.length < 2) return null;
+  v.idx = (v.idx + 1) % v.list.length;
+  const c = v.list[v.idx];
+  const result = toResult({ synced: c.synced, plain: c.plain, id: c.id, duration: c.duration }, track);
+  cache.set(track.id, result);
+  try {
+    localStorage.setItem(verKey(track.id), String(c.id));
+  } catch {
+    /* ignore */
+  }
+  return { result, index: v.idx, total: v.list.length };
 }
 
 // Index of the last line whose start time is <= t (or -1 before the first line).

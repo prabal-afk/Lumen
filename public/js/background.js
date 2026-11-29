@@ -23,6 +23,7 @@ export class Background {
     this.wobble = 16; // degrees the glow hue wanders; kept small for custom colours
     this.art = null;
     this._artUrl = null;
+    this.lite = false; // cheaper frames when the device struggles
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.blobs = Array.from({ length: 7 }, (_, i) => ({
       p: Math.random() * Math.PI * 2,
@@ -162,7 +163,7 @@ export class Background {
     ctx.translate(w / 2, h / 2);
     ctx.rotate(Math.sin(T * 0.05) * 0.14);
     ctx.scale(sc, sc);
-    ctx.filter = 'blur(12px) saturate(1.6) brightness(0.85)';
+    if (!this.lite) ctx.filter = 'blur(12px) saturate(1.6) brightness(0.85)'; // the blur is the costly part
     ctx.drawImage(art, -iw / 2, -ih / 2);
     ctx.restore();
     ctx.filter = 'none';

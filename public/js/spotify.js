@@ -9,6 +9,7 @@ const SCOPES = [
   'user-modify-playback-state',
   'playlist-read-private',
   'playlist-read-collaborative',
+  'user-library-read',
 ];
 const K = { client: 'lumen.clientId', tokens: 'lumen.tokens', verifier: 'lumen.pkce', state: 'lumen.state' };
 
@@ -292,6 +293,40 @@ export async function getPlaylistTracks(id, offset = 0) {
   }
   return { tracks, hasMore: !!d?.next, total: d?.total ?? null };
 }
+
+// What Spotify has lined up next. After starting a playlist this shows its upcoming songs, which is
+// the one way to peek inside a playlist the app isn't allowed to list.
+export async function getQueue() {
+  const d = await api('GET', '/me/player/queue');
+  const map = (t) =>
+    t && t.type === 'track' && t.uri && !t.is_local
+      ? { uri: t.uri, name: t.name, artists: (t.artists || []).map((a) => a.name).join(', '), art: pickImage(t.album?.images, 64) }
+      : null;
+  return { current: map(d?.currently_playing), queue: (d?.queue || []).map(map).filter(Boolean) };
+}
+
+// The person's Liked Songs.
+export async function getLiked(offset = 0) {
+  const d = await api('GET', '/me/tracks', { query: { limit: 50, offset } });
+  const tracks = [];
+  for (const e of d?.items || []) {
+    const t = e?.track;
+    if (!t || t.is_local || !t.uri) continue;
+    tracks.push({
+      uri: t.uri,
+      name: t.name,
+      artists: (t.artists || []).map((a) => a.name).join(', '),
+      art: pickImage(t.album?.images, 64),
+    });
+  }
+  return { tracks, hasMore: !!d?.next, total: d?.total ?? null };
+}
+
+// Play a list of songs starting from one of them (Liked Songs has no playlist link to play inside).
+export const playUris = (uris, startUri) => {
+  const i = Math.max(0, uris.indexOf(startUri));
+  return startPlayback({ uris: uris.slice(i, i + 100) });
+};
 
 export const setVolume = (pct) =>
   api('PUT', '/me/player/volume', { query: { volume_percent: Math.max(0, Math.min(100, Math.round(pct))) } });

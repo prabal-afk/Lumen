@@ -10,6 +10,8 @@ Glowing, word-by-word synced lyrics for whatever you're playing on Spotify. Buil
 - Word pop view: one glowing word at a time, with the previous and next word small above and below, plus six animation styles (pop, bounce, wave, glitch, soft fade, typewriter)
 - Countdown dots before a long pause ends, ambient clock mode, favourites and recent songs tinted by album colour
 - Tap-to-sync editor for exact word timing, and an optional translated or romanised line
+- Playlists: open any playlist, filter its songs, play Liked Songs, and for playlists Spotify won't let apps list, play it and browse what's coming up next
+- Steadier sync: a smoothed playback clock, a check right when each song ends, per-song timing, and automatic smooth mode on slow screens
 - Accessibility: easy-read fonts, high contrast, and a reduce-motion switch
 
 ## Deploy with GitHub and Vercel (free, no installs)
@@ -84,6 +86,8 @@ Audio is analysed live in the browser. It is never recorded, stored or sent anyw
 | A | Ambient mode (clock, art, slow background) |
 | H | Favourites and recent songs |
 | V | Add or remove the current song from favourites |
+| N | Try another timed version of the lyrics for this song (the choice is remembered) |
+| [ / ] | Nudge lyrics later / sooner for this song (remembered per song) |
 | T | Tap-to-sync: Space taps a word, Backspace undoes, Enter saves, Esc cancels |
 
 ## Structure
