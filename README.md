@@ -8,6 +8,7 @@ Glowing, word-by-word synced lyrics for whatever you're playing on Spotify. Buil
 - Animated gradient that swells on the beat
 - Full screen, song search, playlists, volume, play/pause/skip/seek
 - Word pop view: one glowing word at a time, with the previous and next word small above and below, plus six animation styles (pop, bounce, wave, glitch, soft fade, typewriter)
+- Fisheye view: a lens of words with the sung word magnified, neighbours shrinking away and the next word in a highlight box, plus emoji stickers beside matching words (also in word pop)
 - Countdown dots before a long pause ends, ambient clock mode, favourites and recent songs tinted by album colour
 - Tap-to-sync editor for exact word timing, and an optional translated or romanised line
 - Playlists: open any playlist, filter its songs, play Liked Songs, and for playlists Spotify won't let apps list, play it and browse what's coming up next
@@ -82,7 +83,7 @@ Audio is analysed live in the browser. It is never recorded, stored or sent anyw
 | L | Switch layout (split or centred) |
 | [ and ] | Nudge lyric timing 0.25s earlier / later |
 | Left / Right | Previous / next song |
-| W | Switch between word pop and full lines |
+| W | Cycle the lyrics view: word pop, fisheye, full lines |
 | A | Ambient mode (clock, art, slow background) |
 | H | Favourites and recent songs |
 | V | Add or remove the current song from favourites |

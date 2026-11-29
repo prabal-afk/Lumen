@@ -8,6 +8,7 @@ import { BeatListener } from './audio.js';
 import { DEMO_TRACK, DEMO_LRC, makeDemoArt } from './demo.js';
 import { translateLines } from './translate.js';
 import { PlaybackClock } from './clock.js';
+import { emojiFor } from './emoji.js';
 import * as lib from './library.js';
 
 const $ = (s) => document.querySelector(s);
@@ -30,7 +31,8 @@ const el = {
   toast: $('#toast'),
   btnAmbient: $('#btnAmbient'), amb: $('#amb'), ambClock: $('#ambClock'), ambDate: $('#ambDate'), ambLine: $('#ambLine'),
   btnLib: $('#btnLib'), libPanel: $('#libPanel'), libBody: $('#libBody'), closeLib: $('#closeLib'), btnFav: $('#btnFav'),
-  wpTr: $('#wpTr'), wpDots: $('#wpDots'), wpGlow: $('#wpGlow'),
+  wpTr: $('#wpTr'), wpDots: $('#wpDots'), wpGlow: $('#wpGlow'), wpEmoji: $('#wpEmoji'),
+  fisheye: $('#fisheye'), feTr: $('#feTr'),
   syncBar: $('#syncBar'), syncText: $('#syncText'), syncTap: $('#syncTap'), syncUndo: $('#syncUndo'),
   syncReset: $('#syncReset'), syncDone: $('#syncDone'), syncCancel: $('#syncCancel'),
 };
@@ -134,6 +136,7 @@ function clearLyrics(msg) {
   S.tr = [];
   S.rom = [];
   S.dk = '';
+  feReset();
   el.wpTr.textContent = '';
   el.wpDots.className = 'wp-dots';
   S.lyrics = null;
@@ -187,6 +190,7 @@ function renderLyrics(ly) {
     });
   });
   applySavedSync();
+  feReset();
   el.inner.appendChild(frag);
   S.nodes = [...el.inner.children];
   S.idx = -2;
@@ -282,7 +286,33 @@ function popFrame(t) {
   const idle = !cur || t > cur.end + 0.5; // instrumental break: let the word fade out
   const nextW = f[k + 1];
 
-  // Countdown dots: three dots light up one by one in the last 3 seconds of a pause.
+  dotsFrame(t, idle, nextW);
+
+  const key = `${idle ? 'i' : 'w'}${k}`;
+  if (key === S.pk) return;
+  S.pk = key;
+  el.wpNext.textContent = nextW ? nextW.w : '';
+  setTr(idle ? -1 : cur.li);
+  if (idle) {
+    el.wpPrev.textContent = '';
+    el.wpEmoji.textContent = '';
+    el.wpCur.classList.add('idle');
+    return;
+  }
+  el.wpCur.classList.remove('idle');
+  el.wpPrev.textContent = f[k - 1] ? f[k - 1].w : '';
+  fillWord(cur.w);
+  setFit(cur.w);
+  el.wpEmoji.textContent = cfg.emoji === 'on' ? emojiFor(cur.w) : '';
+  const stop = nextW && nextW.li === cur.li ? nextW.s : cur.end;
+  el.wpCur.style.setProperty('--wd', `${(Math.max(0.12, Math.min(1.2, stop - cur.s)) * 0.85).toFixed(2)}s`);
+  retrigger(el.wpCur, 'pop');
+  retrigger(el.wpPrev, 'tick');
+  retrigger(el.wpNext, 'tick');
+}
+
+// Countdown dots: three dots light up one by one in the last 3 seconds of a pause (both word views).
+function dotsFrame(t, idle, nextW) {
   let dk = '';
   if (idle && nextW) {
     const left = nextW.s - t;
@@ -294,32 +324,124 @@ function popFrame(t) {
     const n = dk === 'go' ? 3 : Number(dk || 0);
     [...el.wpDots.children].forEach((d, j) => d.classList.toggle('on', j < n));
   }
+}
 
-  const key = `${idle ? 'i' : 'w'}${k}`;
-  if (key === S.pk) return;
-  S.pk = key;
-  el.wpNext.textContent = nextW ? nextW.w : '';
-  setTr(idle ? -1 : cur.li);
-  if (idle) {
-    el.wpPrev.textContent = '';
-    el.wpCur.classList.add('idle');
-    return;
+// ---------- fisheye view ----------
+// Five words sit on a lens: the one being sung is magnified in the middle, its neighbours shrink
+// away above and below, and the next word waits in a highlight box. Rows glide between slots.
+
+const FE = { rows: new Map(), pk: null };
+const FE_SLOT = {
+  '-2': { y: -1.75, s: 0.25, o: 0.42 },
+  '-1': { y: -1.1, s: 0.44, o: 1 },
+  '0': { y: 0, s: 1, o: 0.95 },
+  '1': { y: 0.98, s: 0.44, o: 1 },
+  '2': { y: 1.55, s: 0.25, o: 0.42 },
+};
+
+function feReset() {
+  FE.rows.forEach((r) => clearTimeout(r._rm));
+  FE.rows.clear();
+  FE.pk = null;
+  [...el.fisheye.querySelectorAll('.fe-row')].forEach((n) => n.remove());
+  el.feTr.textContent = '';
+}
+
+// A steady pseudo-random sideways nudge per word, so the stack feels like a collage and not a column.
+const feX = (i) => ((Math.imul(i + 7, 2654435761) >>> 0) % 1000 / 1000 - 0.5) * 0.9;
+
+function feApply(row, off) {
+  const slot = FE_SLOT[off] || (off > 0 ? { y: 2.3, s: 0.12, o: 0 } : { y: -2.5, s: 0.12, o: 0 });
+  row.style.setProperty('--y', String(slot.y));
+  row.style.setProperty('--s', String(slot.s));
+  row.style.setProperty('--o', String(slot.o));
+  row.classList.toggle('cur', off === 0);
+  row.classList.toggle('prev', off === -1);
+  row.classList.toggle('next', off === 1);
+}
+
+function feMake(i, from) {
+  const f = S.flat[i];
+  const row = document.createElement('div');
+  row.className = 'fe-row';
+  const inner = document.createElement('span');
+  inner.className = 'fe-in';
+  const w = document.createElement('span');
+  w.className = 'fe-w';
+  w.textContent = f.w;
+  inner.append(w);
+  const em = cfg.emoji === 'on' ? emojiFor(f.w) : '';
+  if (em) {
+    const e = document.createElement('span');
+    e.className = 'fe-e';
+    e.textContent = em;
+    e.style.setProperty('--rot', `${i % 2 ? -8 : 8}deg`);
+    inner.append(e);
+    row.classList.add(i % 2 ? 'el' : 'er'); // stickers alternate sides
   }
-  el.wpCur.classList.remove('idle');
-  el.wpPrev.textContent = f[k - 1] ? f[k - 1].w : '';
-  fillWord(cur.w);
-  setFit(cur.w);
-  const stop = nextW && nextW.li === cur.li ? nextW.s : cur.end;
-  el.wpCur.style.setProperty('--wd', `${(Math.max(0.12, Math.min(1.2, stop - cur.s)) * 0.85).toFixed(2)}s`);
-  retrigger(el.wpCur, 'pop');
-  retrigger(el.wpPrev, 'tick');
-  retrigger(el.wpNext, 'tick');
+  row.append(inner);
+  const n = [...f.w].length;
+  row.style.setProperty('--fit', String((n <= 7 ? 1 : n <= 10 ? 0.82 : 0.64) * (em ? 0.9 : 1)));
+  row.style.setProperty('--x', feX(i).toFixed(3));
+  feApply(row, from); // start out of sight, then glide into place
+  el.fisheye.append(row);
+  void row.offsetWidth;
+  return row;
+}
+
+function fisheyeFrame(t) {
+  const f = S.flat;
+  if (!f.length) return;
+  let lo = 0;
+  let hi = f.length - 1;
+  let k = -1;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    if (f[m].s <= t) {
+      k = m;
+      lo = m + 1;
+    } else hi = m - 1;
+  }
+  const cur = f[k];
+  const idle = !cur || t > cur.end + 0.5;
+  dotsFrame(t, idle, f[k + 1]);
+  const key = `${idle ? 'i' : 'w'}${k}`;
+  if (key === FE.pk) return;
+  FE.pk = key;
+  el.fisheye.classList.toggle('idle', idle);
+  fillTr(el.feTr, idle ? -1 : cur.li);
+
+  const want = new Set();
+  for (let off = -2; off <= 2; off++) {
+    const i = k + off;
+    if (i < 0 || i >= f.length) continue;
+    want.add(i);
+    let row = FE.rows.get(i);
+    if (row) {
+      clearTimeout(row._rm);
+      row._rm = null;
+    } else {
+      row = feMake(i, off > 0 ? 3 : -3);
+      FE.rows.set(i, row);
+    }
+    feApply(row, off);
+  }
+  // words that left the lens glide away, then are removed
+  FE.rows.forEach((row, i) => {
+    if (want.has(i) || row._rm) return;
+    feApply(row, i < k ? -3 : 3);
+    row._rm = setTimeout(() => {
+      row.remove();
+      if (FE.rows.get(i) === row) FE.rows.delete(i);
+    }, 750);
+  });
 }
 
 function lyricsFrame() {
   if (!S.lines.length) return;
   const t = (currentPos() + S.offsetMs) / 1000;
-  popFrame(t);
+  if (cfg.view === 'fisheye' && !S.sync.on) fisheyeFrame(t);
+  else popFrame(t);
   const i = findLineIndex(S.lines, t);
   if (i !== S.idx) {
     S.idx = i;
@@ -1096,7 +1218,8 @@ const DEFAULTS = {
   size: 1,
   font: 'bricolage',
   align: 'auto',
-  view: 'pop', // 'pop' = one word at a time, 'lines' = classic full lines
+  view: 'pop', // 'pop' = one word at a time, 'fisheye' = lens of words, 'lines' = classic full lines
+  emoji: 'on', // emoji stickers beside matching words
   pstyle: 'pop', // word pop animation: pop, bounce, wave, glitch, fade, type
   tlang: 'off', // translated line: off or a language code
   roman: 'off', // romanised line for songs in other scripts
@@ -1190,6 +1313,7 @@ function applyCfg() {
   document.body.dataset.contrast = cfg.contrast;
   document.body.dataset.reduce = cfg.reduce;
   S.pk = null;
+  feReset();
   if (S.lines.length) {
     if (tlTarget() !== S.tlKey) loadTranslations();
     else paintTranslations();
@@ -1316,7 +1440,9 @@ function buildStylePanel() {
   slider(g3, 'glow', 'Glow', 0, 2, 0.05, pct);
 
   const g0 = group('Lyrics view');
-  chipRow(g0, 'view', [['pop', 'Word pop'], ['lines', 'Full lines']]);
+  chipRow(g0, 'view', [['pop', 'Word pop'], ['fisheye', 'Fisheye'], ['lines', 'Full lines']]);
+  g0.append(spacer(12));
+  chipRow(g0, 'emoji', [['on', 'Emoji stickers'], ['off', 'No emoji']]);
   g0.append(spacer(12));
   chipRow(g0, 'pstyle', PSTYLES);
 
@@ -1878,7 +2004,7 @@ function bindUI() {
       case 's': case 'S': case '/': e.preventDefault(); openSearch(); break;
       case 'b': case 'B': el.beatMenu.hidden = !el.beatMenu.hidden; break;
       case 'l': case 'L': el.btnLayout.click(); break;
-      case 'w': case 'W': cfg.view = cfg.view === 'pop' ? 'lines' : 'pop'; saveCfg(); applyCfg(); toast(cfg.view === 'pop' ? 'Word pop view' : 'Full lines view'); break;
+      case 'w': case 'W': { const order = ['pop', 'fisheye', 'lines']; cfg.view = order[(order.indexOf(cfg.view) + 1) % 3]; saveCfg(); applyCfg(); toast({ pop: 'Word pop view', fisheye: 'Fisheye view', lines: 'Full lines view' }[cfg.view]); break; }
       case '[': nudgeOffset(-250); break;
       case ']': nudgeOffset(250); break;
       case 'ArrowRight': skip(1); break;
@@ -1935,6 +2061,7 @@ function frame(now) {
     S.nodes[S.idx]?.style.setProperty('--pulse', String(pv));
     el.artGlow.style.setProperty('--pulse', String(pv));
     el.pop.style.setProperty('--pulse', String(pv));
+    el.fisheye.style.setProperty('--pulse', String(pv));
   }
   requestAnimationFrame(frame);
 }
