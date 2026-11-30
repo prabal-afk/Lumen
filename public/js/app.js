@@ -262,10 +262,18 @@ function fillWord(w) {
   }
 }
 
-function setFit(w) {
-  const n = [...w].length;
-  el.wpCur.style.setProperty('--fit', n <= 7 ? '1' : n <= 10 ? '0.8' : '0.62');
-  el.wpCur.style.setProperty('--n', String(Math.max(1, n)));
+// Fit the big word to the space it really has, however large the text is set.
+function setFit(w, hasEmoji = false) {
+  const cur = el.wpCur;
+  cur.style.setProperty('--fit', '1');
+  const fs = parseFloat(getComputedStyle(cur).fontSize) || 100;
+  const W = el.pop.clientWidth;
+  const H = el.pop.clientHeight;
+  let fit = 1;
+  if (W) fit = Math.min(1, (W * 0.88) / (([...w].length * 0.6 + (hasEmoji ? 0.8 : 0)) * fs));
+  if (H) fit = Math.min(fit, (H * 0.4) / fs);
+  cur.style.setProperty('--fit', Math.max(0.3, fit).toFixed(3));
+  cur.style.setProperty('--n', String(Math.max(1, [...w].length)));
 }
 
 function popFrame(t) {
@@ -301,9 +309,10 @@ function popFrame(t) {
   }
   el.wpCur.classList.remove('idle');
   el.wpPrev.textContent = f[k - 1] ? f[k - 1].w : '';
+  const emo = cfg.emoji === 'on' ? emojiFor(cur.w) : '';
   fillWord(cur.w);
-  setFit(cur.w);
-  el.wpEmoji.textContent = cfg.emoji === 'on' ? emojiFor(cur.w) : '';
+  setFit(cur.w, !!emo);
+  el.wpEmoji.textContent = emo;
   const stop = nextW && nextW.li === cur.li ? nextW.s : cur.end;
   el.wpCur.style.setProperty('--wd', `${(Math.max(0.12, Math.min(1.2, stop - cur.s)) * 0.85).toFixed(2)}s`);
   retrigger(el.wpCur, 'pop');
@@ -1264,6 +1273,7 @@ const DEFAULTS = {
   align: 'auto',
   view: 'pop', // 'pop' = one word at a time, 'fisheye' = lens of words, 'lines' = classic full lines
   emoji: 'on', // emoji stickers beside matching words
+  area: 1.25, // size of the area the lyrics are shown in
   feSize: 1, // fisheye: size of the word being sung
   feLens: 0.44, // fisheye: how big the neighbouring words are (smaller = stronger lens)
   feGap: 1, // fisheye: spacing between words
@@ -1369,6 +1379,11 @@ function applyCfg() {
   fs.setProperty('--fe-spread', String(cfg.feSpread));
   r.setProperty('--emoji', String(cfg.feEmoji));
   el.fisheye.dataset.box = cfg.feBox;
+  const a = cfg.area;
+  r.setProperty('--area-w', String(Math.min(0.84, 0.66 + (a - 1) * 0.3)));
+  r.setProperty('--area-k', String(a));
+  r.setProperty('--ext-top', `${Math.round((a - 1) * 120)}px`);
+  r.setProperty('--ext-bottom', `${Math.round((a - 1) * 180)}px`);
   feSizeVar();
   if (S.feEmojiOn !== cfg.emoji) {
     S.feEmojiOn = cfg.emoji; // stickers are built into each word, so a change rebuilds them
@@ -1377,6 +1392,7 @@ function applyCfg() {
     feRelayout();
     FE.pk = null; // lets a change of depth add or remove words
   }
+  if (S.lines.length) layoutScroll(true);
   if (S.lines.length) {
     if (tlTarget() !== S.tlKey) loadTranslations();
     else paintTranslations();
@@ -1586,7 +1602,8 @@ function buildStylePanel() {
   chipRow(gP, 'perf', [['auto', 'Auto'], ['smooth', 'Always smooth'], ['full', 'Full effects']]);
 
   const g4 = group('Lyrics text');
-  slider(g4, 'size', 'Size', 0.7, 1.5, 0.05, pct);
+  slider(g4, 'size', 'Size', 0.7, 2, 0.05, pct);
+  slider(g4, 'area', 'Lyrics area size', 0.8, 1.5, 0.05, pct);
   const sp1 = document.createElement('div');
   sp1.style.height = '14px';
   g4.append(sp1);
