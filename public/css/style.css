@@ -84,8 +84,10 @@ a { color: inherit; text-decoration-color: rgb(255 255 255 / 0.35); text-underli
 
 .stage {
   position: fixed; inset: 0; z-index: 1;
-  display: grid; grid-template-columns: minmax(300px, 36%) 1fr; align-items: center;
-  gap: clamp(24px, 5vw, 90px);
+  display: grid; align-items: center;
+  /* the lyrics get --area-w of the width (set by the "Lyrics area size" slider), the album art the rest */
+  grid-template-columns: minmax(240px, calc((1 - var(--area-w, 0.7)) * 100%)) minmax(0, 1fr);
+  gap: clamp(20px, 3.6vw, 64px);
   padding: clamp(76px, 11vh, 112px) var(--pad) clamp(116px, 16vh, 160px);
 }
 
@@ -110,7 +112,10 @@ a { color: inherit; text-decoration-color: rgb(255 255 255 / 0.35); text-underli
 /* ---------- lyrics ---------- */
 
 .lyrics {
-  position: relative; height: 100%; min-height: 0; overflow: hidden;
+  position: relative; min-height: 0; overflow: hidden;
+  /* reach past the stage padding, up under the top bar and down towards the controls: more room for big text */
+  height: calc(100% + var(--ext-top, 0px) + var(--ext-bottom, 0px));
+  margin-top: calc(var(--ext-top, 0px) * -1); margin-bottom: calc(var(--ext-bottom, 0px) * -1);
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16%, #000 80%, transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 16%, #000 80%, transparent 100%);
 }
@@ -408,7 +413,7 @@ body.lite .panel, body.lite .popover, body.lite .syncbar { backdrop-filter: none
 .stage[data-layout='center'] .art-glow { filter: blur(18px); }
 .stage[data-layout='center'] .meta h1 { font-size: 17px; }
 .stage[data-layout='center'] .meta p { font-size: 14px; margin-top: 2px; }
-.stage[data-layout='center'] .lyrics { width: min(1100px, 100%); margin: 0 auto; }
+.stage[data-layout='center'] .lyrics { width: min(calc(1100px * var(--area-k, 1)), 100%); margin-left: auto; margin-right: auto; }
 .stage[data-layout='center'] .lyrics-inner { padding-right: 0; }
 .stage[data-layout='center'] .line { text-align: center; transform-origin: center; }
 .stage[data-layout='center'] .line.gap { justify-content: center; }
@@ -566,6 +571,7 @@ body.idle .bar { transform: translateY(10px); }
   .stage[data-layout='center'] .now { position: static; max-width: none; }
   .stage[data-layout='center'] .art-wrap { width: 72px; }
   .stage[data-layout='center'] .lyrics { width: 100%; }
+  .lyrics { margin-top: 0; height: calc(100% + var(--ext-bottom, 0px)); }
   #btnLayout { display: none; }
   .toast { bottom: 150px; }
 }
