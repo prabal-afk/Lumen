@@ -443,6 +443,14 @@ body.lite .panel, body.lite .popover, body.lite .syncbar { backdrop-filter: none
 #btnVol[data-level='mute'] .x { display: block; }
 #btnVol[data-level='mute'] .w1, #btnVol[data-level='mute'] .w2, #btnVol[data-level='low'] .w2 { display: none; }
 @media (max-width: 640px) { .vol input { display: none; } .vol { right: 16px; bottom: 30px; } }
+/* phones: the toolbar has more buttons than fit in one row, so the logo shrinks to its icon and the buttons wrap */
+@media (max-width: 640px) {
+  .top { align-items: flex-start; gap: 10px; padding: 12px var(--pad); }
+  .brand { font-size: 0; gap: 0; }
+  .brand img { width: 32px; height: 32px; margin-top: 2px; }
+  .tools { flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: calc(100vw - 2 * var(--pad) - 46px); }
+  .icon { width: 36px; height: 36px; }
+}
 
 .seek { --p: 0%; -webkit-appearance: none; appearance: none; flex: 1; height: 20px; background: transparent; cursor: pointer; }
 .seek::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(90deg, rgb(var(--c1)) var(--p), rgb(255 255 255 / 0.18) var(--p)); }
@@ -521,6 +529,15 @@ body.idle .bar { transform: translateY(10px); }
 .ghost { padding: 12px 18px; border-radius: 14px; border: 1px solid var(--glass-edge); color: var(--text); }
 .ghost:hover { background: rgb(255 255 255 / 0.09); }
 
+/* ---------- install as an app ---------- */
+#installBody .row { margin-top: 20px; }
+#installBody .steps b { color: #fff; }
+.icon.attn { box-shadow: 0 0 0 0 rgb(var(--c1) / 0.65); animation: attn 2.6s ease-out infinite; border-color: rgb(var(--c1) / 0.7); }
+@keyframes attn { 0% { box-shadow: 0 0 0 0 rgb(var(--c1) / 0.6); } 70%, 100% { box-shadow: 0 0 0 14px rgb(var(--c1) / 0); } }
+/* when running as an installed app, keep clear of notches and the home indicator */
+body.standalone .top { padding-top: max(env(safe-area-inset-top), 0px); }
+body.standalone .bar { padding-bottom: max(env(safe-area-inset-bottom), 0px); }
+
 .toast {
   position: fixed; left: 50%; bottom: 128px; z-index: 30; max-width: min(520px, calc(100vw - 32px));
   padding: 12px 18px; border-radius: 14px; background: rgb(14 14 26 / 0.88); border: 1px solid var(--glass-edge);
@@ -580,4 +597,9 @@ body.idle .bar { transform: translateY(10px); }
   .lyrics-inner, .line, .w, #art, .panel, .toast { transition-duration: 0.01s; }
   .wp-cur, .wp-prev, .wp-next { animation: none !important; }
   .dots i { animation: none; }
+}
+
+/* phones: leave room for the two-row toolbar (placed last so it wins over the 900px rule) */
+@media (max-width: 640px) {
+  .stage { padding-top: 118px; }
 }

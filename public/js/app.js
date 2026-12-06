@@ -9,6 +9,7 @@ import { DEMO_TRACK, DEMO_LRC, makeDemoArt } from './demo.js';
 import { translateLines } from './translate.js';
 import { PlaybackClock } from './clock.js';
 import { emojiFor } from './emoji.js';
+import { initPwa } from './pwa.js';
 import * as lib from './library.js';
 
 const $ = (s) => document.querySelector(s);
@@ -1965,6 +1966,8 @@ function toggleLists() {
 
 // ---------- wiring ----------
 
+let pwa = null; // the install-as-an-app helper
+
 function bindUI() {
   el.btnPlay.addEventListener('click', togglePlay);
   el.btnPrev.addEventListener('click', () => skip(-1));
@@ -2092,6 +2095,7 @@ function bindUI() {
     switch (e.key) {
       case ' ': e.preventDefault(); togglePlay(); break;
       case 'a': case 'A': toggleAmbient(); break;
+      case 'i': case 'I': pwa?.install(); break;
       case 'n': case 'N': nextLyricsVersion(); break;
       case 'h': case 'H': toggleLib(); break;
       case 'v': case 'V': toggleFav(); break;
@@ -2110,7 +2114,7 @@ function bindUI() {
       case 'm': case 'M': toggleMute(); break;
       case 'ArrowUp': e.preventDefault(); setVolume(S.volume + 5); break;
       case 'ArrowDown': e.preventDefault(); setVolume(S.volume - 5); break;
-      case 'Escape': closeSearch(); closeBeatMenu(); closeStyle(); closeLists(); closeLib(); exitAmbient(); break;
+      case 'Escape': closeSearch(); closeBeatMenu(); closeStyle(); closeLists(); closeLib(); exitAmbient(); pwa?.close(); break;
       default:
     }
   });
@@ -2190,6 +2194,7 @@ async function boot() {
   }
   applyPalette(DEFAULT_PALETTE);
   bindUI();
+  pwa = initPwa({ toast });
   applyLayout();
   buildStylePanel();
   applyCfg();
