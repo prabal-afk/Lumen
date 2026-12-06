@@ -8,6 +8,7 @@ Glowing, word-by-word synced lyrics for whatever you're playing on Spotify. Buil
 - Animated gradient that swells on the beat
 - Full screen, song search, playlists, volume, play/pause/skip/seek
 - Word pop view: one glowing word at a time, with the previous and next word small above and below, plus six animation styles (pop, bounce, wave, glitch, soft fade, typewriter)
+- Install as an app: an Install button (or the `I` key) adds Lumen to your computer, Android phone or iPhone with its own icon and window, fast start-up and offline start. Chrome and Edge use the browser's install prompt; iPhone, Safari and others get step-by-step help
 - A larger lyrics area with a "Lyrics area size" slider, text size up to 200%, and long words that always fit
 - Fisheye lens controls in Customise: text size, neighbour size, spacing, sideways scatter, emoji size, highlight box, and one or two words each side
 - Fisheye view: a lens of words with the sung word magnified, neighbours shrinking away and the next word in a highlight box, plus emoji stickers beside matching words (also in word pop)
@@ -91,6 +92,7 @@ Audio is analysed live in the browser. It is never recorded, stored or sent anyw
 | V | Add or remove the current song from favourites |
 | N | Try another timed version of the lyrics for this song (the choice is remembered) |
 | [ / ] | Nudge lyrics later / sooner for this song (remembered per song) |
+| I | Install Lumen as an app |
 | T | Tap-to-sync: Space taps a word, Backspace undoes, Enter saves, Esc cancels |
 
 ## Structure
