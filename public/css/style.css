@@ -294,9 +294,9 @@ body.syncing .wp-cur { outline: 2px dashed rgb(var(--c1) / 0.55); outline-offset
 .amb, .amb-line { display: none; }
 body.ambient { cursor: none; }
 body.ambient .top, body.ambient .bar, body.ambient .syncbar { opacity: 0; pointer-events: none; }
-.stage[data-ambient='on'] { grid-template-columns: 1fr; justify-items: center; padding: 4vh 4vw; }
+.stage[data-ambient='on'] { grid-template-columns: 1fr; justify-items: center; padding: 6vh 4vw; }
 .stage[data-ambient='on'] .lyrics { display: none; }
-.stage[data-ambient='on'] .now { max-width: none; justify-self: center; align-items: center; text-align: center; width: min(44vh, 72vw); gap: 2.6vh; }
+.stage[data-ambient='on'] .now { max-width: none; justify-self: center; align-items: center; text-align: center; width: min(34vh, 66vw); gap: 2.4vh; }
 .stage[data-ambient='on'] .meta { padding-right: 0; text-align: center; }
 .stage[data-ambient='on'] .meta h1 { font-size: clamp(20px, 3.6vh, 38px); }
 .stage[data-ambient='on'] .meta p { font-size: clamp(14px, 2.4vh, 22px); }
@@ -306,8 +306,44 @@ body.ambient .top, body.ambient .bar, body.ambient .syncbar { opacity: 0; pointe
   display: block; min-height: 2.8em; width: min(80vw, 900px); text-align: center; font-family: var(--lyric-font);
   font-size: clamp(16px, 2.8vh, 30px); line-height: 1.3; color: rgb(255 255 255 / 0.78); text-shadow: 0 0 18px rgb(var(--c1) / 0.5);
 }
-.amb-clock { white-space: nowrap; font-family: var(--display); font-weight: 800; font-size: clamp(56px, 13vh, 160px); letter-spacing: -0.04em; line-height: 1; text-shadow: 0 0 40px rgb(var(--c1) / 0.6); font-variant-numeric: tabular-nums; }
-.amb-date { margin-top: 0.8vh; color: var(--dim); font-size: clamp(14px, 2.4vh, 22px); }
+/* the clock: a thin, glowing face whose colour comes from the album art */
+.amb-clock {
+  --amb-fs: calc(min(clamp(64px, 18vh, 230px), 24vw) * var(--amb-size, 1));
+  display: inline-flex; align-items: baseline; justify-content: center; white-space: nowrap; line-height: 1;
+  font-size: calc(var(--amb-fs) * var(--amb-k, 1));
+  font-family: 'Cormorant Garamond', 'Fraunces', Georgia, serif; font-style: italic; font-weight: 300; letter-spacing: -0.01em;
+  font-variant-numeric: lining-nums tabular-nums; font-feature-settings: 'lnum' 1, 'tnum' 1;
+  background: linear-gradient(180deg, #fff 38%, rgb(var(--c1) / 0.95) 140%);
+  -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 0.16em rgb(var(--c1) / 0.5)) drop-shadow(0 0 0.65em rgb(var(--c2) / 0.32));
+}
+.amb-clock .colon { margin: 0 0.05em; position: relative; top: -0.05em; animation: ambcolon 2s ease-in-out infinite; }
+@keyframes ambcolon { 0%, 100% { opacity: 1; } 50% { opacity: 0.22; } }
+.amb-clock .ap {
+  align-self: flex-start; margin: 0.4em 0 0 0.32em; font-family: var(--ui); font-style: normal; font-weight: 600;
+  font-size: 0.17em; letter-spacing: 0.24em; text-transform: uppercase; opacity: 0.85; -webkit-text-fill-color: #fff; color: #fff; background: none;
+}
+.amb-clock .ap:empty { display: none; }
+.stage[data-ambfont='thin'] .amb-clock { --amb-fs: calc(min(clamp(64px, 19vh, 240px), 21vw) * var(--amb-size, 1)); font-family: 'Outfit', sans-serif; font-style: normal; font-weight: 200; letter-spacing: 0.05em; }
+.stage[data-ambfont='wide'] .amb-clock { --amb-fs: calc(min(clamp(46px, 13vh, 170px), 15vw) * var(--amb-size, 1)); font-family: 'Unbounded', sans-serif; font-style: normal; font-weight: 300; letter-spacing: -0.02em; }
+.stage[data-ambfont='mono'] .amb-clock { --amb-fs: calc(min(clamp(48px, 13.5vh, 180px), 17vw) * var(--amb-size, 1)); font-family: 'Major Mono Display', monospace; font-style: normal; font-weight: 400; letter-spacing: -0.05em; }
+.stage[data-ambfont='bold'] .amb-clock { --amb-fs: calc(min(clamp(58px, 15vh, 190px), 21vw) * var(--amb-size, 1)); font-family: var(--display); font-style: normal; font-weight: 800; letter-spacing: -0.04em; }
+.stage[data-ambart='off'] { --amb-k: 1.55; }
+
+.amb-date {
+  display: flex; align-items: center; justify-content: center; gap: 1.2em; margin-top: clamp(8px, 1.8vh, 20px);
+  font-family: var(--ui); font-weight: 500; font-size: clamp(11px, 1.9vh, 17px); letter-spacing: 0.34em; text-transform: uppercase;
+  color: rgb(255 255 255 / 0.74); text-shadow: 0 0 14px rgb(var(--c1) / 0.5);
+}
+.amb-date::before, .amb-date::after { content: ''; width: clamp(26px, 6vh, 74px); height: 1px; background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.55)); }
+.amb-date::after { transform: scaleX(-1); }
+.stage[data-ambdate='off'] .amb-date { display: none; }
+
+.amb-sec { display: none; width: clamp(120px, 24vh, 300px); height: 2px; margin: clamp(10px, 2.2vh, 24px) auto 0; border-radius: 2px; background: rgb(255 255 255 / 0.14); overflow: hidden; }
+.amb-sec i { display: block; height: 100%; transform-origin: left; transform: scaleX(0); background: linear-gradient(90deg, rgb(var(--c2)), rgb(var(--c1))); transition: transform 1s linear; }
+.stage[data-ambsec='on'] .amb-sec { display: block; }
+.stage[data-ambart='off'][data-ambient='on'] .art-wrap { display: none; }
+body[data-contrast='high'] .amb-clock { filter: none; background: none; -webkit-text-fill-color: #fff; color: #fff; text-shadow: 0 0 2px #000, 0 3px 18px #000; }
 
 /* ---------- library panel ---------- */
 .libtabs { margin: 14px 0 0; }
@@ -602,4 +638,20 @@ body.standalone .bar { padding-bottom: max(env(safe-area-inset-bottom), 0px); }
 /* phones: leave room for the two-row toolbar (placed last so it wins over the 900px rule) */
 @media (max-width: 640px) {
   .stage { padding-top: 118px; }
+}
+
+/* ambient mode on phones and tablets: one centred column (the normal small-screen layout would put the art beside the text) */
+@media (max-width: 900px) {
+  .stage[data-ambient='on'] { padding: 5vh 5vw; grid-template-rows: 1fr; align-items: center; }
+  .stage[data-ambient='on'] .now { flex-direction: column; justify-self: center; width: min(36vh, 68vw); gap: 2.2vh; }
+  .stage[data-ambient='on'] .art-wrap { width: 100%; }
+  .stage[data-ambient='on'] .meta h1 { font-size: clamp(18px, 3.2vh, 30px); }
+}
+/* a phone held sideways is short and wide: put the clock beside the art */
+@media (max-height: 460px) and (orientation: landscape) {
+  .stage[data-ambient='on'] .now { flex-direction: row; flex-wrap: wrap; width: min(92vw, 900px); gap: 3vh 4vw; justify-content: center; align-items: center; }
+  .stage[data-ambient='on'] .amb { width: auto; order: 0; flex: 1 1 52%; }
+  .stage[data-ambient='on'] .art-wrap { width: 30vh; order: -1; }
+  .stage[data-ambient='on'] .meta, .stage[data-ambient='on'] .amb-line { flex-basis: 100%; }
+  .stage[data-ambient='on'] .amb-line { min-height: 0; }
 }
