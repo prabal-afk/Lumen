@@ -31,6 +31,7 @@ const el = {
   connect: $('#connect'), changeClient: $('#changeClient'),
   toast: $('#toast'),
   btnAmbient: $('#btnAmbient'), amb: $('#amb'), ambClock: $('#ambClock'), ambDate: $('#ambDate'), ambLine: $('#ambLine'),
+  ambH: $('#ambH'), ambM: $('#ambM'), ambAp: $('#ambAp'), ambBar: $('#ambSec i'),
   btnLib: $('#btnLib'), libPanel: $('#libPanel'), libBody: $('#libBody'), closeLib: $('#closeLib'), btnFav: $('#btnFav'),
   wpTr: $('#wpTr'), wpDots: $('#wpDots'), wpGlow: $('#wpGlow'), wpEmoji: $('#wpEmoji'),
   fisheye: $('#fisheye'), feTr: $('#feTr'),
@@ -64,6 +65,7 @@ const S = {
   libTab: 'favs',
   endTimer: null, // extra poll timed for the end of the song
   defaultOffset: Number(localStorage.getItem('lumen.offset') || 0), // timing nudge for songs without their own
+  lastSecond: -1,
   autoLite: false, // switched on automatically when frames are slow
   slowFrames: 0,
   versionHint: null,
@@ -1135,10 +1137,37 @@ function exitSync(save) {
 
 // ---------- ambient mode ----------
 
+let clockKey = '';
 function updateClock() {
   const d = new Date();
-  el.ambClock.textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  el.ambDate.textContent = d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+  const h24 = cfg.ambFmt === '24';
+  const h = d.getHours();
+  const hh = h24 ? String(h).padStart(2, '0') : String(h % 12 || 12);
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ap = h24 ? '' : h >= 12 ? 'PM' : 'AM';
+  const key = `${hh}:${mm}${ap}${d.getDate()}`;
+  if (key !== clockKey) {
+    clockKey = key;
+    el.ambH.textContent = hh;
+    el.ambM.textContent = mm;
+    el.ambAp.textContent = ap;
+    const day = d.toLocaleDateString([], { weekday: 'long' });
+    const rest = d.toLocaleDateString([], { day: 'numeric', month: 'long' });
+    el.ambDate.textContent = `${day} · ${rest}`;
+  }
+  // the fine line fills over the minute, one second at a time
+  const sec = d.getSeconds();
+  if (sec !== S.lastSecond) {
+    const jump = sec === 0 || S.lastSecond === -1;
+    S.lastSecond = sec;
+    if (jump) {
+      el.ambBar.style.transition = 'none';
+      el.ambBar.style.transform = `scaleX(${sec / 60})`;
+      void el.ambBar.offsetWidth;
+      el.ambBar.style.transition = '';
+    }
+    el.ambBar.style.transform = `scaleX(${(sec + 1) / 60})`;
+  }
 }
 
 function enterAmbient() {
@@ -1152,9 +1181,11 @@ function enterAmbient() {
   el.stage.dataset.ambient = 'on';
   document.body.classList.add('ambient');
   el.btnAmbient.classList.add('on');
+  S.lastSecond = -1;
+  clockKey = '';
   updateClock();
   clearInterval(S.clockTimer);
-  S.clockTimer = setInterval(updateClock, 1000);
+  S.clockTimer = setInterval(updateClock, 500);
   const ln = S.lines[S.idx];
   el.ambLine.textContent = ln && !ln.gap ? ln.text : '';
   applyCfg();
@@ -1275,6 +1306,12 @@ const DEFAULTS = {
   view: 'pop', // 'pop' = one word at a time, 'fisheye' = lens of words, 'lines' = classic full lines
   emoji: 'on', // emoji stickers beside matching words
   area: 1.25, // size of the area the lyrics are shown in
+  ambFont: 'elegant', // ambient clock face: elegant, thin, wide, mono, bold
+  ambFmt: '12', // 12 or 24 hour clock
+  ambDate: 'on',
+  ambSec: 'on', // fine line that fills over each minute
+  ambArt: 'on', // album art in ambient mode
+  ambSize: 1, // ambient clock size
   feSize: 1, // fisheye: size of the word being sung
   feLens: 0.44, // fisheye: how big the neighbouring words are (smaller = stronger lens)
   feGap: 1, // fisheye: spacing between words
@@ -1380,6 +1417,15 @@ function applyCfg() {
   fs.setProperty('--fe-spread', String(cfg.feSpread));
   r.setProperty('--emoji', String(cfg.feEmoji));
   el.fisheye.dataset.box = cfg.feBox;
+  el.stage.dataset.ambfont = cfg.ambFont;
+  el.stage.dataset.ambdate = cfg.ambDate;
+  el.stage.dataset.ambsec = cfg.ambSec;
+  el.stage.dataset.ambart = cfg.ambArt;
+  r.setProperty('--amb-size', String(cfg.ambSize));
+  if (S.ambient) {
+    clockKey = '';
+    updateClock();
+  }
   const a = cfg.area;
   r.setProperty('--area-w', String(Math.min(0.84, 0.66 + (a - 1) * 0.3)));
   r.setProperty('--area-k', String(a));
@@ -1598,6 +1644,17 @@ function buildStylePanel() {
     gL.append(spacer(10), row);
     refreshTiming();
   }
+
+  const gM = group('Ambient mode');
+  chipRow(gM, 'ambFont', [['elegant', 'Elegant'], ['thin', 'Thin'], ['wide', 'Wide'], ['mono', 'Mono'], ['bold', 'Bold']]);
+  slider(gM, 'ambSize', 'Clock size', 0.6, 1.5, 0.05, pct);
+  chipRow(gM, 'ambFmt', [['12', '12-hour'], ['24', '24-hour']]);
+  gM.append(spacer(10));
+  chipRow(gM, 'ambDate', [['on', 'Date'], ['off', 'No date']]);
+  gM.append(spacer(10));
+  chipRow(gM, 'ambSec', [['on', 'Seconds line'], ['off', 'No line']]);
+  gM.append(spacer(10));
+  chipRow(gM, 'ambArt', [['on', 'Album art'], ['off', 'Clock only']]);
 
   const gP = group('Performance');
   chipRow(gP, 'perf', [['auto', 'Auto'], ['smooth', 'Always smooth'], ['full', 'Full effects']]);
