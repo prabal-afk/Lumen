@@ -8,6 +8,9 @@ Glowing, word-by-word synced lyrics for whatever you're playing on Spotify. Buil
 - Animated gradient that swells on the beat
 - Full screen, song search, playlists, volume, play/pause/skip/seek
 - Word pop view: one glowing word at a time, with the previous and next word small above and below, plus six animation styles (pop, bounce, wave, glitch, soft fade, typewriter)
+- Album cover view: a song with no lyrics shows its cover giant (three styles: sleeve with a record peeking out, poster, plain), and any song can opt in with the picture button or the `O` key, or the whole library can use it from Customise
+- New lyric views: Credits (steady scroll), Drum (a turning cylinder) and Karaoke (a bouncing ball and word fill); new backgrounds: Particles and Vinyl
+- A tidier Customise panel: collapsible sections with live summaries, controls that appear only when they apply, and a reset for each section
 - Ambient mode with a refined clock: five faces (elegant italic, thin, wide, mono, bold) coloured from the album art, 12 or 24-hour time, date, a fine seconds line, clock-only mode and a size slider
 - Install as an app: an Install button (or the `I` key) adds Lumen to your computer, Android phone or iPhone with its own icon and window, fast start-up and offline start. Chrome and Edge use the browser's install prompt; iPhone, Safari and others get step-by-step help
 - A larger lyrics area with a "Lyrics area size" slider, text size up to 200%, and long words that always fit
@@ -87,7 +90,8 @@ Audio is analysed live in the browser. It is never recorded, stored or sent anyw
 | L | Switch layout (split or centred) |
 | [ and ] | Nudge lyric timing 0.25s earlier / later |
 | Left / Right | Previous / next song |
-| W | Cycle the lyrics view: word pop, fisheye, full lines |
+| W | Cycle the lyrics view: word pop, fisheye, full lines, credits, drum, karaoke |
+| O | Show the album cover (or the lyrics) for the current song |
 | A | Ambient mode (clock, art, slow background) |
 | H | Favourites and recent songs |
 | V | Add or remove the current song from favourites |

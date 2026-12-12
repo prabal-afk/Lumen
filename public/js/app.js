@@ -34,7 +34,8 @@ const el = {
   ambH: $('#ambH'), ambM: $('#ambM'), ambAp: $('#ambAp'), ambBar: $('#ambSec i'),
   btnLib: $('#btnLib'), libPanel: $('#libPanel'), libBody: $('#libBody'), closeLib: $('#closeLib'), btnFav: $('#btnFav'),
   wpTr: $('#wpTr'), wpDots: $('#wpDots'), wpGlow: $('#wpGlow'), wpEmoji: $('#wpEmoji'),
-  fisheye: $('#fisheye'), feTr: $('#feTr'),
+  fisheye: $('#fisheye'), feTr: $('#feTr'), kball: $('#kball'),
+  artWrap: $('#artWrap'), btnCover: $('#btnCover'), coverNote: $('#coverNote'),
   syncBar: $('#syncBar'), syncText: $('#syncText'), syncTap: $('#syncTap'), syncUndo: $('#syncUndo'),
   syncReset: $('#syncReset'), syncDone: $('#syncDone'), syncCancel: $('#syncCancel'),
 };
@@ -63,7 +64,16 @@ const S = {
   ambient: false,
   clockTimer: null,
   libTab: 'favs',
+  lyricState: 'idle', // idle, loading, ready or none (no lyrics to show)
+  noLyricsReason: '',
+  coverOver: null, // this song's own choice: 'on', 'off' or null to follow the setting
   endTimer: null, // extra poll timed for the end of the song
+  mids: [], // vertical centre of each lyric line (credits view)
+  hs: [],
+  midKey: '',
+  kb: null, // measured words of the line being sung (karaoke ball)
+  kbKey: '',
+  contPrev: null,
   defaultOffset: Number(localStorage.getItem('lumen.offset') || 0), // timing nudge for songs without their own
   lastSecond: -1,
   autoLite: false, // switched on automatically when frames are slow
@@ -111,6 +121,7 @@ function currentPos() {
 
 function syncPlayIcon() {
   el.btnPlay.classList.toggle('playing', S.playing);
+  document.body.dataset.playing = String(!!S.playing);
 }
 
 function handleErr(e) {
@@ -159,8 +170,15 @@ function renderLyrics(ly) {
   clearLyrics('');
   S.lyrics = ly;
   S.lines = ly.lines || [];
-  if (ly.type === 'instrumental') return note('Instrumental');
-  if (!S.lines.length) return note('No lyrics found for this song');
+  if (ly.type === 'instrumental') {
+    setLyricState('none', 'Instrumental');
+    return note('Instrumental');
+  }
+  if (!S.lines.length) {
+    setLyricState('none', 'No lyrics for this song');
+    return note('No lyrics found for this song');
+  }
+  setLyricState('ready');
   if (ly.type === 'plain') note("These lyrics aren't timed, so the scroll is an estimate.", true);
 
   const seekable = ly.type === 'synced';
@@ -194,6 +212,8 @@ function renderLyrics(ly) {
   });
   applySavedSync();
   feReset();
+  S.midKey = '';
+  S.kbKey = '';
   el.inner.appendChild(frag);
   S.nodes = [...el.inner.children];
   S.idx = -2;
@@ -206,6 +226,7 @@ function renderLyrics(ly) {
 
 function applyLineClasses() {
   const ref = S.idx;
+  const nextUp = S.lines.findIndex((l, j) => j > ref && !l.gap);
   S.nodes.forEach((n, j) => {
     const d = Math.abs(j - Math.max(ref, 0));
     n.style.setProperty('--d', String(Math.min(d, 8)));
@@ -213,6 +234,7 @@ function applyLineClasses() {
     n.classList.toggle('past', j < ref);
     n.classList.toggle('future', j > ref);
     n.classList.toggle('far', d > 6);
+    n.classList.toggle('kup', j === nextUp);
   });
 }
 
@@ -226,6 +248,7 @@ function applyWordClasses() {
 }
 
 function layoutScroll(instant = false) {
+  if (CONT.has(cfg.view) && !S.sync.on) return;
   const n = S.nodes[Math.max(S.idx, 0)];
   if (!n) return;
   const H = el.lyrics.clientHeight;
@@ -493,6 +516,126 @@ function fisheyeFrame(t) {
   });
 }
 
+// ---------- credits, drum and karaoke views ----------
+// These three move continuously with the song instead of stepping line by line.
+
+const CONT = new Set(['credits', 'drum', 'karaoke']);
+const smooth = (x) => x * x * (3 - 2 * x);
+
+// Where the song is among the lines, as a fraction: 3.4 means 40% of the way from line 3 to line 4.
+function linePos(t) {
+  const L = S.lines;
+  const i = S.idx;
+  if (i < 0) return -1 + Math.min(1, Math.max(0, t / Math.max(0.5, L[0].t)));
+  const a = L[i];
+  const b = L[i + 1];
+  const end = b ? b.t : a.t + Math.max(a.dur, 3);
+  return i + Math.min(1, Math.max(0, (t - a.t) / Math.max(0.2, end - a.t)));
+}
+
+function measureLines() {
+  const key = `${el.lyrics.clientWidth}|${el.lyrics.clientHeight}|${cfg.size}|${cfg.font}|${cfg.view}|${S.nodes.length}`;
+  if (S.midKey === key) return;
+  S.midKey = key;
+  S.mids = S.nodes.map((n) => n.offsetTop + n.offsetHeight / 2);
+  S.hs = S.nodes.map((n) => n.offsetHeight);
+}
+
+function creditsFrame(t) {
+  if (!S.nodes.length) return;
+  measureLines();
+  const pos = linePos(t);
+  const i = Math.max(0, Math.floor(pos));
+  const f = pos - Math.floor(pos);
+  const m0 = S.mids[i] ?? 0;
+  const m1 = S.mids[i + 1] ?? m0 + (S.hs[i] || 60);
+  const y = pos < 0 ? (S.mids[0] ?? 0) + pos * ((S.hs[0] || 60) + 30) : m0 + (m1 - m0) * f;
+  el.inner.style.transform = `translate3d(0, ${(el.lyrics.clientHeight * 0.46 - y).toFixed(1)}px, 0)`;
+}
+
+function clearInline() {
+  S.nodes.forEach((n) => {
+    n.style.transform = '';
+    n.style.opacity = '';
+    n.style.visibility = '';
+  });
+}
+
+function drumFrame(t) {
+  const n = S.nodes.length;
+  if (!n) return;
+  const pos = linePos(t);
+  const base = Math.floor(pos);
+  const f = pos - base;
+  const p = base + (f < 0.6 ? 0 : smooth((f - 0.6) / 0.4)); // the drum turns in the last part of each line, then rests
+  const step = (24 * Math.PI) / 180;
+  const fs = parseFloat(getComputedStyle(S.nodes[0]).fontSize) || 50;
+  const radius = (fs * 1.55) / step;
+  const lo = Math.max(0, Math.floor(p) - 6);
+  const hi = Math.min(n - 1, Math.floor(p) + 7);
+  for (let j = Math.max(0, S.drumLo ?? 0); j <= Math.min(n - 1, S.drumHi ?? -1); j++) {
+    if (j < lo || j > hi) S.nodes[j].style.visibility = 'hidden';
+  }
+  for (let j = lo; j <= hi; j++) {
+    const th = (j - p) * step;
+    const node = S.nodes[j];
+    if (Math.abs(th) > 1.4) {
+      node.style.visibility = 'hidden';
+      continue;
+    }
+    node.style.visibility = '';
+    node.style.transform = `translateY(-50%) rotateX(${((-th * 180) / Math.PI).toFixed(2)}deg) translateZ(${radius.toFixed(1)}px)`;
+    node.style.opacity = String(Math.max(0, Math.cos(th)) ** 1.8);
+  }
+  S.drumLo = lo;
+  S.drumHi = hi;
+}
+
+function karaokeFrame(t) {
+  const ball = el.kball;
+  const i = S.idx;
+  const ln = S.lines[i];
+  if (i < 0 || !ln || ln.gap) {
+    ball.style.opacity = '0';
+    return;
+  }
+  const node = S.nodes[i];
+  const key = `${i}|${el.lyrics.clientWidth}|${cfg.size}|${cfg.font}|${S.nodes.length}`;
+  if (S.kbKey !== key) {
+    S.kbKey = key;
+    const box = el.lyrics.getBoundingClientRect();
+    S.kbEls = [...node.querySelectorAll('.w')];
+    S.kb = S.kbEls.map((w) => {
+      const r = w.getBoundingClientRect();
+      return { l: r.left - box.left, r: r.right - box.left, top: r.top - box.top };
+    });
+  }
+  const words = S.kb;
+  if (!words || !words.length) return;
+  const k = Math.max(0, S.wIdx);
+  const start = (j) => ln.t + ln.ws[j] * ln.dur;
+  const nextStart = k + 1 < words.length ? start(k + 1) : ln.t + ln.dur;
+  const span = Math.max(0.12, nextStart - start(k));
+  const q = S.wIdx < 0 ? 0 : Math.min(1, Math.max(0, (t - start(k)) / span));
+  const cur = words[k];
+  const nxt = words[k + 1];
+  const cx = (cur.l + cur.r) / 2;
+  const tx = nxt ? (nxt.l + nxt.r) / 2 : cur.r;
+  const ty = nxt ? nxt.top : cur.top;
+  const fs = parseFloat(getComputedStyle(node).fontSize) || 50;
+  const hop = fs * 0.85 * 4 * q * (1 - q);
+  const x = cx + (tx - cx) * smooth(q);
+  const y = cur.top + (ty - cur.top) * smooth(q) - fs * 0.25 - hop;
+  const sq = Math.max(0, 1 - Math.min(q, 1 - q) / 0.1); // squashes a little as it lands
+  ball.style.opacity = '1';
+  ball.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${(1 + 0.3 * sq).toFixed(3)}, ${(1 - 0.3 * sq).toFixed(3)})`;
+  // the word being sung fills from left to right
+  if (S.wIdx >= 0 && S.kbEls[S.wIdx]) {
+    const wp = Math.min(1, Math.max(0, (t - start(S.wIdx)) / span));
+    S.kbEls[S.wIdx].style.setProperty('--p', wp.toFixed(3));
+  }
+}
+
 function lyricsFrame() {
   if (!S.lines.length) return;
   const t = (currentPos() + S.offsetMs) / 1000;
@@ -506,6 +649,11 @@ function lyricsFrame() {
     applyWordClasses();
     layoutScroll();
     if (S.ambient) el.ambLine.textContent = S.lines[i] && !S.lines[i].gap ? S.lines[i].text : '';
+  }
+  if (!S.sync.on) {
+    if (cfg.view === 'credits') creditsFrame(t);
+    else if (cfg.view === 'drum') drumFrame(t);
+    else if (cfg.view === 'karaoke') karaokeFrame(t);
   }
   if (i >= 0 && !S.lines[i].gap) {
     const ln = S.lines[i];
@@ -522,10 +670,83 @@ function lyricsFrame() {
   }
 }
 
+// ---------- cover view ----------
+// The album cover, shown giant. It appears by itself when a song has no lyrics, and any song can opt in.
+
+const coverKey = (id) => `lumen.cover.${id}`;
+
+function coverMode() {
+  if (S.ambient || S.sync.on || !S.track) return false;
+  if (S.coverOver === 'on') return true;
+  if (S.coverOver === 'off') return false;
+  if (cfg.cover === 'all') return true;
+  if (cfg.cover === 'off') return false;
+  return S.lyricState === 'none';
+}
+
+function updateCover() {
+  const on = coverMode();
+  const wasOn = el.stage.dataset.cover === 'on';
+  const styleWas = el.stage.dataset.covstyle;
+  el.coverNote.textContent = on && S.lyricState === 'none' ? S.noLyricsReason : '';
+  el.btnCover.classList.toggle('on', on);
+  if (on === wasOn && styleWas === cfg.coverStyle) return;
+  const wrap = el.artWrap;
+  const now = wrap.parentElement;
+  const first = wrap.getBoundingClientRect();
+  now.style.transition = 'none'; // the cover is measured at its final size, then glided into place
+  el.stage.dataset.cover = on ? 'on' : 'off';
+  el.stage.dataset.covstyle = cfg.coverStyle;
+  const last = wrap.getBoundingClientRect();
+  requestAnimationFrame(() => (now.style.transition = ''));
+  if (on === wasOn || cfg.reduce === 'on' || !first.width || !last.width) return;
+  const dx = first.left - last.left;
+  const dy = first.top - last.top;
+  const sc = first.width / last.width;
+  wrap.animate(
+    [{ transformOrigin: '0 0', transform: `translate(${dx}px, ${dy}px) scale(${sc})` }, { transformOrigin: '0 0', transform: 'none' }],
+    { duration: 650, easing: 'cubic-bezier(0.2, 0.9, 0.25, 1)' }
+  );
+  el.title.parentElement.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 500, delay: 120, fill: 'backwards' });
+}
+
+function setLyricState(state, reason = '') {
+  S.lyricState = state;
+  S.noLyricsReason = reason;
+  updateCover();
+}
+
+// A song's own choice: 'on' always shows the cover, 'off' always shows lyrics, null follows the setting.
+function setSongCover(v) {
+  S.coverOver = v;
+  try {
+    if (S.track) {
+      if (v) localStorage.setItem(coverKey(S.track.id), v);
+      else localStorage.removeItem(coverKey(S.track.id));
+    }
+  } catch {
+    /* ignore */
+  }
+  updateCover();
+  refreshCoverSong();
+}
+
+function toggleCover() {
+  if (!S.track) return;
+  const showing = coverMode();
+  setSongCover(showing ? 'off' : 'on');
+  toast(showing ? 'Showing the lyrics for this song' : 'Showing the album cover for this song');
+}
+
+function refreshCoverSong() {
+  ui.songCover.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.val === (S.coverOver || 'default'))));
+}
+
 // ---------- now playing ----------
 
 function setArt(url) {
   el.art.classList.remove('loaded');
+  el.artWrap.style.setProperty('--art-url', url ? `url("${url}")` : '');
   bg.setArt(url || null);
   if (!url) return;
   el.art.onload = () => el.art.classList.add('loaded');
@@ -542,6 +763,8 @@ function setIdle() {
   el.artist.textContent = '';
   el.art.classList.remove('loaded');
   clearLyrics('Start a song in Spotify, or search for one.');
+  S.coverOver = null;
+  setLyricState('idle');
   document.title = 'Lumen';
 }
 
@@ -559,7 +782,9 @@ async function setTrack(st) {
   el.tDur.textContent = fmt(st.durationMs / 1000);
   document.title = `${st.name} · ${st.artists[0] || ''} · Lumen`;
   setArt(st.art);
+  S.coverOver = localStorage.getItem(coverKey(st.id)) || null;
   clearLyrics('Finding lyrics…');
+  setLyricState('loading');
   const id = st.id;
   extractPalette(st.artSmall || st.art).then((p) => {
     if (S.track?.id === id) {
@@ -567,7 +792,11 @@ async function setTrack(st) {
       lib.updateColors(id, p.colors.slice(0, 2));
     }
   });
-  if (st.type !== 'track' || st.isLocal) return note('No lyrics for this one.');
+  if (st.type !== 'track' || st.isLocal) {
+    note('No lyrics for this one.');
+    setLyricState('none', 'No lyrics for this one');
+    return;
+  }
   try {
     const ly = await fetchLyrics(st);
     if (S.track?.id === id) {
@@ -578,7 +807,10 @@ async function setTrack(st) {
     }
   } catch (e) {
     console.warn(e);
-    if (S.track?.id === id) note("Couldn't reach the lyrics service. Check your connection.");
+    if (S.track?.id === id) {
+      note("Couldn't reach the lyrics service. Check your connection.");
+      setLyricState('none', "Couldn't reach the lyrics service");
+    }
   }
 }
 
@@ -965,6 +1197,7 @@ function setTr(i) {
 
 let layoutTimer;
 function paintLine(i) {
+  S.midKey = '';
   const box = S.nodes[i]?.querySelector('.tr');
   if (box) fillTr(box, i);
   S.pk = null;
@@ -973,6 +1206,8 @@ function paintLine(i) {
 }
 
 function paintTranslations() {
+  S.midKey = '';
+  S.kbKey = '';
   S.nodes.forEach((n, i) => {
     const box = n.querySelector('.tr');
     if (box) fillTr(box, i);
@@ -1303,8 +1538,10 @@ const DEFAULTS = {
   size: 1,
   font: 'bricolage',
   align: 'auto',
-  view: 'pop', // 'pop' = one word at a time, 'fisheye' = lens of words, 'lines' = classic full lines
+  view: 'pop', // pop = one word at a time, fisheye = lens of words, lines = classic, credits, drum, karaoke
   emoji: 'on', // emoji stickers beside matching words
+  cover: 'auto', // album cover view: auto = songs without lyrics, all, or off
+  coverStyle: 'sleeve', // sleeve (record behind the cover), poster or plain
   area: 1.25, // size of the area the lyrics are shown in
   ambFont: 'elegant', // ambient clock face: elegant, thin, wide, mono, bold
   ambFmt: '12', // 12 or 24 hour clock
@@ -1326,10 +1563,11 @@ const DEFAULTS = {
   contrast: 'normal',
   reduce: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'on' : 'off',
 };
+const COVER_STYLES = [['sleeve', 'Sleeve + record'], ['poster', 'Poster'], ['plain', 'Plain']];
 const PSTYLES = [['pop', 'Pop'], ['bounce', 'Bounce'], ['wave', 'Wave'], ['glitch', 'Glitch'], ['fade', 'Soft fade'], ['type', 'Typewriter']];
 const LANGS = [['off', 'Off'], ['en', 'English'], ['hi', 'Hindi'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'], ['pt', 'Portuguese']];
 
-const BACKGROUNDS = [['flow', 'Flowing'], ['aurora', 'Aurora'], ['spotlight', 'Spotlight'], ['art', 'Album blur'], ['solid', 'Solid']];
+const BACKGROUNDS = [['flow', 'Flowing'], ['aurora', 'Aurora'], ['spotlight', 'Spotlight'], ['art', 'Album blur'], ['particles', 'Particles'], ['vinyl', 'Vinyl'], ['solid', 'Solid']];
 const FONTS = {
   bricolage: { label: 'Bricolage', css: "'Bricolage Grotesque'", w: 800, track: '-0.025em', s: 1 },
   dm: { label: 'DM Sans', css: "'DM Sans'", w: 700, track: '-0.03em', s: 1 },
@@ -1379,7 +1617,7 @@ function saveCfg() {
 const hexToRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const effectivePalette = () => (cfg.colorMode === 'custom' ? cfg.custom.map(hexToRgb) : S.albumColors);
 
-const ui = { chips: {}, sliders: {}, swatches: [], customBox: null };
+const ui = { chips: {}, sliders: {}, swatches: [], customBox: null, sections: [], subs: [], songCover: [] };
 
 function applyLite() {
   const on = cfg.perf === 'smooth' || (cfg.perf === 'auto' && S.autoLite);
@@ -1409,6 +1647,15 @@ function applyCfg() {
   el.stage.dataset.pstyle = cfg.pstyle;
   el.stage.dataset.tr = cfg.tlang !== 'off' || cfg.roman === 'on' ? 'on' : 'off';
   applyLite();
+  if (S.contPrev === 'drum' && cfg.view !== 'drum') clearInline();
+  if (S.contPrev !== cfg.view) {
+    S.midKey = '';
+    S.kbKey = '';
+    S.drumLo = undefined;
+    S.drumHi = undefined;
+    el.kball.style.opacity = '0';
+  }
+  S.contPrev = cfg.view;
   document.body.dataset.contrast = cfg.contrast;
   document.body.dataset.reduce = cfg.reduce;
   S.pk = null;
@@ -1445,6 +1692,7 @@ function applyCfg() {
     else paintTranslations();
   }
   layoutScroll(true);
+  updateCover();
   refreshStyleUI();
 }
 
@@ -1458,27 +1706,31 @@ function refreshStyleUI() {
   }
   ui.swatches.forEach((inp, i) => (inp.value = cfg.custom[i]));
   ui.customBox?.classList.toggle('hide', cfg.colorMode !== 'custom');
+  ui.subs.forEach(({ d, showIf }) => d.classList.toggle('hide', !showIf()));
+  ui.sections.forEach((x) => (x.sumEl.textContent = x.summary()));
+  refreshCoverSong();
 }
+
+const VIEWS = [['pop', 'Word pop'], ['fisheye', 'Fisheye'], ['lines', 'Full lines'], ['credits', 'Credits'], ['drum', 'Drum'], ['karaoke', 'Karaoke']];
+const PANEL_KEY = 'lumen.panel.open';
 
 function buildStylePanel() {
   const body = el.styleBody;
   body.innerHTML = '';
-  const group = (title) => {
-    const g = document.createElement('section');
-    g.className = 'grp';
-    const h = document.createElement('h3');
-    h.textContent = title;
-    g.append(h);
-    body.append(g);
-    return g;
-  };
+  ui.chips = {};
+  ui.sliders = {};
+  ui.sections = [];
+  ui.subs = [];
+  ui.songCover = [];
+  const label = (list, v) => (list.find(([k]) => k === v) || [, v])[1];
+
   const chipRow = (parent, key, options) => {
     const row = document.createElement('div');
     row.className = 'chips';
-    ui.chips[key] = options.map(([val, label]) => {
+    ui.chips[key] = options.map(([val, text]) => {
       const b = document.createElement('button');
       b.className = 'chip';
-      b.textContent = label;
+      b.textContent = text;
       b.dataset.val = val;
       if (key === 'font') b.style.fontFamily = `${FONTS[val].css}, sans-serif`;
       b.addEventListener('click', () => {
@@ -1492,13 +1744,13 @@ function buildStylePanel() {
     parent.append(row);
     return row;
   };
-  const slider = (parent, key, label, min, max, step, fmt) => {
+  const slider = (parent, key, text, min, max, step, fmt) => {
     const wrap = document.createElement('label');
     wrap.className = 'sl';
     const top = document.createElement('span');
     const name = document.createElement('i');
     name.style.fontStyle = 'normal';
-    name.textContent = label;
+    name.textContent = text;
     const out = document.createElement('b');
     top.append(name, out);
     const input = document.createElement('input');
@@ -1515,92 +1767,191 @@ function buildStylePanel() {
     ui.sliders[key] = { input, out, fmt };
   };
   const pct = (v) => `${Math.round(v * 100)}%`;
-  const spacer = (px) => {
+  const hint = (parent, text) => {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = text;
+    parent.append(p);
+  };
+  // a titled block inside a section; showIf hides it when it doesn't apply to what's selected
+  const sub = (parent, title, showIf) => {
     const d = document.createElement('div');
-    d.style.height = `${px}px`;
+    d.className = 'sub';
+    if (title) {
+      const h = document.createElement('h4');
+      h.textContent = title;
+      d.append(h);
+    }
+    parent.append(d);
+    if (showIf) ui.subs.push({ d, showIf });
     return d;
   };
-
-  const g1 = group('Background');
-  chipRow(g1, 'bg', BACKGROUNDS);
-
-  const g2 = group('Colours');
-  chipRow(g2, 'colorMode', [['album', 'From the album'], ['custom', 'My colours']]);
-  const box = document.createElement('div');
-  ui.customBox = box;
-  const presets = document.createElement('div');
-  presets.className = 'chips presets';
-  PRESETS.forEach(([label, cols]) => {
-    const b = document.createElement('button');
-    b.className = 'chip';
-    b.textContent = label;
-    b.addEventListener('click', () => {
-      cfg.custom = cols.slice();
-      saveCfg();
-      applyCfg();
+  const section = (id, title, keys, summary) => {
+    const root = document.createElement('section');
+    root.className = 'acc';
+    const head = document.createElement('button');
+    head.className = 'acc-h';
+    head.setAttribute('aria-expanded', 'false');
+    head.innerHTML = '<span class="acc-t"></span><span class="acc-s"></span><svg class="ico chev" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>';
+    head.querySelector('.acc-t').textContent = title;
+    const wrap = document.createElement('div');
+    wrap.className = 'acc-b';
+    const inner = document.createElement('div');
+    inner.className = 'acc-in';
+    wrap.append(inner);
+    head.addEventListener('click', () => openSection(id));
+    root.append(head, wrap);
+    body.append(root);
+    ui.sections.push({ id, root, head, sumEl: head.querySelector('.acc-s'), summary, keys, inner });
+    return inner;
+  };
+  const openSection = (id, force = false) => {
+    const cur = ui.sections.find((x) => x.root.classList.contains('open'))?.id;
+    const next = !force && cur === id ? null : id;
+    ui.sections.forEach((x) => {
+      x.root.classList.toggle('open', x.id === next);
+      x.head.setAttribute('aria-expanded', String(x.id === next));
     });
-    presets.append(b);
-  });
-  const sw = document.createElement('div');
-  sw.className = 'swatches';
-  ui.swatches = [0, 1, 2, 3].map((i) => {
-    const inp = document.createElement('input');
-    inp.type = 'color';
-    inp.setAttribute('aria-label', `Colour ${i + 1}`);
-    inp.addEventListener('input', () => {
-      cfg.custom[i] = inp.value;
-      saveCfg();
-      applyCfg();
+    try {
+      localStorage.setItem(PANEL_KEY, next || '');
+    } catch {
+      /* ignore */
+    }
+  };
+
+  // ---- 1. Lyrics ----
+  const gLy = section(
+    'lyrics',
+    'Lyrics',
+    ['view', 'pstyle', 'emoji', 'feSize', 'feLens', 'feGap', 'feSpread', 'feEmoji', 'feBox', 'feDepth', 'size', 'area', 'font', 'align'],
+    () => `${label(VIEWS, cfg.view)} · ${FONTS[cfg.font]?.label || ''}`
+  );
+  let d = sub(gLy, 'View');
+  chipRow(d, 'view', VIEWS);
+  d = sub(gLy, 'Size');
+  slider(d, 'size', 'Text size', 0.7, 2, 0.05, pct);
+  slider(d, 'area', 'Lyrics area size', 0.8, 1.5, 0.05, pct);
+  d = sub(gLy, 'Font');
+  chipRow(d, 'font', Object.entries(FONTS).map(([id, f]) => [id, f.label]));
+  d = sub(gLy, 'Alignment');
+  chipRow(d, 'align', [['auto', 'Auto'], ['left', 'Left'], ['center', 'Centre']]);
+  d = sub(gLy, 'Word animation', () => cfg.view === 'pop');
+  chipRow(d, 'pstyle', PSTYLES);
+  d = sub(gLy, 'Fisheye lens', () => cfg.view === 'fisheye');
+  slider(d, 'feSize', 'Lens text size', 0.6, 1.6, 0.05, pct);
+  slider(d, 'feLens', 'Neighbour word size', 0.25, 0.8, 0.01, pct);
+  slider(d, 'feGap', 'Spacing', 0.6, 1.5, 0.05, pct);
+  slider(d, 'feSpread', 'Sideways scatter', 0, 1.6, 0.05, pct);
+  chipRow(d, 'feBox', [['on', 'Highlight box'], ['off', 'No box']]);
+  chipRow(d, 'feDepth', [['1', '1 word each side'], ['2', '2 words each side']]);
+  d = sub(gLy, 'Emoji stickers', () => cfg.view === 'pop' || cfg.view === 'fisheye');
+  chipRow(d, 'emoji', [['on', 'Emoji on'], ['off', 'No emoji']]);
+  slider(d, 'feEmoji', 'Sticker size', 0.5, 1.5, 0.05, pct);
+
+  // ---- 2. Cover view ----
+  const gCo = section(
+    'cover',
+    'Album cover',
+    ['cover', 'coverStyle'],
+    () => `${{ auto: 'When there are no lyrics', all: 'Every song', off: 'Only when I choose' }[cfg.cover]} · ${label(COVER_STYLES, cfg.coverStyle)}`
+  );
+  d = sub(gCo, 'Show the giant cover');
+  chipRow(d, 'cover', [['auto', 'When a song has no lyrics'], ['all', 'For every song'], ['off', 'Only when I choose']]);
+  d = sub(gCo, 'Style');
+  chipRow(d, 'coverStyle', COVER_STYLES);
+  d = sub(gCo, 'This song');
+  {
+    const row = document.createElement('div');
+    row.className = 'chips';
+    [['default', 'Follow my setting'], ['on', 'Always the cover'], ['off', 'Always the lyrics']].forEach(([val, text]) => {
+      const b = document.createElement('button');
+      b.className = 'chip';
+      b.textContent = text;
+      b.dataset.val = val;
+      b.addEventListener('click', () => {
+        if (!S.track) return toast('Play a song first.');
+        setSongCover(val === 'default' ? null : val);
+      });
+      row.append(b);
+      ui.songCover.push(b);
     });
-    sw.append(inp);
-    return inp;
-  });
-  box.append(presets, sw);
-  g2.append(box);
+    d.append(row);
+    hint(d, 'Press O (or use the picture button at the top) to switch the current song any time.');
+  }
 
-  const g3 = group('Motion');
-  slider(g3, 'beat', 'Beat strength', 0, 2, 0.05, pct);
-  g3.append(spacer(12));
-  slider(g3, 'speed', 'Motion speed', 0.3, 2, 0.05, pct);
-  g3.append(spacer(12));
-  slider(g3, 'glow', 'Glow', 0, 2, 0.05, pct);
+  // ---- 3. Background and colour ----
+  const gBg = section(
+    'look',
+    'Background & colour',
+    ['bg', 'colorMode', 'custom', 'beat', 'speed', 'glow'],
+    () => `${label(BACKGROUNDS, cfg.bg)} · ${cfg.colorMode === 'custom' ? 'My colours' : 'Album colours'}`
+  );
+  d = sub(gBg, 'Background');
+  chipRow(d, 'bg', BACKGROUNDS);
+  d = sub(gBg, 'Colours');
+  chipRow(d, 'colorMode', [['album', 'From the album'], ['custom', 'My colours']]);
+  {
+    const box = document.createElement('div');
+    ui.customBox = box;
+    const presets = document.createElement('div');
+    presets.className = 'chips presets';
+    PRESETS.forEach(([text, cols]) => {
+      const b = document.createElement('button');
+      b.className = 'chip';
+      b.textContent = text;
+      b.addEventListener('click', () => {
+        cfg.custom = cols.slice();
+        saveCfg();
+        applyCfg();
+      });
+      presets.append(b);
+    });
+    const sw = document.createElement('div');
+    sw.className = 'swatches';
+    ui.swatches = [0, 1, 2, 3].map((i) => {
+      const inp = document.createElement('input');
+      inp.type = 'color';
+      inp.setAttribute('aria-label', `Colour ${i + 1}`);
+      inp.addEventListener('input', () => {
+        cfg.custom[i] = inp.value;
+        saveCfg();
+        applyCfg();
+      });
+      sw.append(inp);
+      return inp;
+    });
+    box.append(presets, sw);
+    d.append(box);
+  }
+  d = sub(gBg, 'Motion & glow');
+  slider(d, 'beat', 'Beat strength', 0, 2, 0.05, pct);
+  slider(d, 'speed', 'Motion speed', 0.3, 2, 0.05, pct);
+  slider(d, 'glow', 'Glow', 0, 2, 0.05, pct);
 
-  const g0 = group('Lyrics view');
-  chipRow(g0, 'view', [['pop', 'Word pop'], ['fisheye', 'Fisheye'], ['lines', 'Full lines']]);
-  g0.append(spacer(12));
-  chipRow(g0, 'emoji', [['on', 'Emoji stickers'], ['off', 'No emoji']]);
-  g0.append(spacer(12));
-  chipRow(g0, 'pstyle', PSTYLES);
+  // ---- 4. Ambient mode ----
+  const gAm = section('ambient', 'Ambient mode', ['ambFont', 'ambSize', 'ambFmt', 'ambDate', 'ambSec', 'ambArt'], () => `${label([['elegant', 'Elegant'], ['thin', 'Thin'], ['wide', 'Wide'], ['mono', 'Mono'], ['bold', 'Bold']], cfg.ambFont)} clock · ${cfg.ambFmt}-hour`);
+  d = sub(gAm, 'Clock');
+  chipRow(d, 'ambFont', [['elegant', 'Elegant'], ['thin', 'Thin'], ['wide', 'Wide'], ['mono', 'Mono'], ['bold', 'Bold']]);
+  slider(d, 'ambSize', 'Clock size', 0.6, 1.5, 0.05, pct);
+  chipRow(d, 'ambFmt', [['12', '12-hour'], ['24', '24-hour']]);
+  d = sub(gAm, 'Details');
+  chipRow(d, 'ambDate', [['on', 'Date'], ['off', 'No date']]);
+  chipRow(d, 'ambSec', [['on', 'Seconds line'], ['off', 'No line']]);
+  chipRow(d, 'ambArt', [['on', 'Album art'], ['off', 'Clock only']]);
 
-  const gF = group('Fisheye lens');
-  slider(gF, 'feSize', 'Lens text size', 0.6, 1.6, 0.05, pct);
-  slider(gF, 'feLens', 'Neighbour word size', 0.25, 0.8, 0.01, pct);
-  slider(gF, 'feGap', 'Spacing', 0.6, 1.5, 0.05, pct);
-  slider(gF, 'feSpread', 'Sideways scatter', 0, 1.6, 0.05, pct);
-  slider(gF, 'feEmoji', 'Emoji size', 0.5, 1.5, 0.05, pct);
-  gF.append(spacer(10));
-  chipRow(gF, 'feBox', [['on', 'Highlight box'], ['off', 'No box']]);
-  gF.append(spacer(10));
-  chipRow(gF, 'feDepth', [['1', '1 word each side'], ['2', '2 words each side']]);
-
-  const gT = group('Translation');
-  chipRow(gT, 'tlang', LANGS);
-  gT.append(spacer(12));
-  chipRow(gT, 'roman', [['off', 'No romanised line'], ['on', 'Show romanised line']]);
-
-  const gA = group('Accessibility');
-  chipRow(gA, 'contrast', [['normal', 'Normal contrast'], ['high', 'High contrast']]);
-  gA.append(spacer(12));
-  chipRow(gA, 'reduce', [['off', 'Motion on'], ['on', 'Reduce motion']]);
-
-  const gL = group('Lyrics timing');
+  // ---- 5. Language and timing ----
+  const gLg = section('language', 'Language & timing', ['tlang', 'roman'], () => `${label(LANGS, cfg.tlang)} translation`);
+  d = sub(gLg, 'Translation');
+  chipRow(d, 'tlang', LANGS);
+  chipRow(d, 'roman', [['off', 'No romanised line'], ['on', 'Show romanised line']]);
+  d = sub(gLg, 'Timing for this song');
   {
     const wrap = document.createElement('label');
     wrap.className = 'sl';
     const top = document.createElement('span');
     const name = document.createElement('i');
     name.style.fontStyle = 'normal';
-    name.textContent = 'This song';
+    name.textContent = 'Lyrics earlier or later';
     const out = document.createElement('b');
     top.append(name, out);
     const input = document.createElement('input');
@@ -1611,14 +1962,14 @@ function buildStylePanel() {
       saveOffset();
     });
     wrap.append(top, input);
-    gL.append(wrap);
+    d.append(wrap);
     ui.timing = { input, out };
     const row = document.createElement('div');
     row.className = 'chips';
-    const mk = (label, fn) => {
+    const mk = (text, fn) => {
       const b = document.createElement('button');
       b.className = 'chip';
-      b.textContent = label;
+      b.textContent = text;
       b.addEventListener('click', fn);
       row.append(b);
     };
@@ -1641,39 +1992,36 @@ function buildStylePanel() {
       refreshTiming();
     });
     mk('Try another lyrics version', nextLyricsVersion);
-    gL.append(spacer(10), row);
+    d.append(row);
     refreshTiming();
   }
 
-  const gM = group('Ambient mode');
-  chipRow(gM, 'ambFont', [['elegant', 'Elegant'], ['thin', 'Thin'], ['wide', 'Wide'], ['mono', 'Mono'], ['bold', 'Bold']]);
-  slider(gM, 'ambSize', 'Clock size', 0.6, 1.5, 0.05, pct);
-  chipRow(gM, 'ambFmt', [['12', '12-hour'], ['24', '24-hour']]);
-  gM.append(spacer(10));
-  chipRow(gM, 'ambDate', [['on', 'Date'], ['off', 'No date']]);
-  gM.append(spacer(10));
-  chipRow(gM, 'ambSec', [['on', 'Seconds line'], ['off', 'No line']]);
-  gM.append(spacer(10));
-  chipRow(gM, 'ambArt', [['on', 'Album art'], ['off', 'Clock only']]);
+  // ---- 6. Comfort and speed ----
+  const gCm = section('comfort', 'Comfort & speed', ['contrast', 'reduce', 'perf'], () => `${cfg.contrast === 'high' ? 'High contrast' : 'Normal contrast'} · ${cfg.reduce === 'on' ? 'Reduced motion' : 'Full motion'}`);
+  d = sub(gCm, 'Accessibility');
+  chipRow(d, 'contrast', [['normal', 'Normal contrast'], ['high', 'High contrast']]);
+  chipRow(d, 'reduce', [['off', 'Motion on'], ['on', 'Reduce motion']]);
+  d = sub(gCm, 'Performance');
+  chipRow(d, 'perf', [['auto', 'Auto'], ['smooth', 'Always smooth'], ['full', 'Full effects']]);
 
-  const gP = group('Performance');
-  chipRow(gP, 'perf', [['auto', 'Auto'], ['smooth', 'Always smooth'], ['full', 'Full effects']]);
-
-  const g4 = group('Lyrics text');
-  slider(g4, 'size', 'Size', 0.7, 2, 0.05, pct);
-  slider(g4, 'area', 'Lyrics area size', 0.8, 1.5, 0.05, pct);
-  const sp1 = document.createElement('div');
-  sp1.style.height = '14px';
-  g4.append(sp1);
-  chipRow(g4, 'font', Object.entries(FONTS).map(([id, f]) => [id, f.label]));
-  const sp2 = document.createElement('div');
-  sp2.style.height = '12px';
-  g4.append(sp2);
-  chipRow(g4, 'align', [['auto', 'Auto'], ['left', 'Left'], ['center', 'Centre']]);
+  // each section can be put back to its defaults on its own
+  ui.sections.forEach((x) => {
+    if (!x.keys.length) return;
+    const b = document.createElement('button');
+    b.className = 'ghost acc-reset';
+    b.textContent = 'Reset this section';
+    b.addEventListener('click', () => {
+      x.keys.forEach((k) => (cfg[k] = Array.isArray(DEFAULTS[k]) ? DEFAULTS[k].slice() : DEFAULTS[k]));
+      saveCfg();
+      applyCfg();
+      toast(`${x.head.querySelector('.acc-t').textContent} settings reset.`);
+    });
+    x.inner.append(b);
+  });
 
   const reset = document.createElement('button');
   reset.className = 'ghost reset';
-  reset.textContent = 'Reset to defaults';
+  reset.textContent = 'Reset everything';
   reset.addEventListener('click', () => {
     Object.assign(cfg, DEFAULTS, { custom: DEFAULTS.custom.slice() });
     saveCfg();
@@ -1681,6 +2029,14 @@ function buildStylePanel() {
     toast('Customise settings reset.');
   });
   body.append(reset);
+
+  let saved = null;
+  try {
+    saved = localStorage.getItem(PANEL_KEY);
+  } catch {
+    /* ignore */
+  }
+  openSection(saved === null ? 'lyrics' : saved || null, true);
 }
 
 function openStyle() {
@@ -2039,6 +2395,10 @@ function bindUI() {
   el.closeStyle.addEventListener('click', closeStyle);
   el.closeSearch.addEventListener('click', closeSearch);
   el.btnFs.addEventListener('click', toggleFullscreen);
+  document.fonts?.ready.then(() => {
+    S.midKey = '';
+    S.kbKey = '';
+  });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !S.demo && sp.isSignedIn()) poll();
   });
@@ -2048,6 +2408,24 @@ function bindUI() {
     feSizeVar();
     feRelayout();
   });
+  el.btnCover.addEventListener('click', toggleCover);
+  if (matchMedia('(pointer: fine)').matches) {
+    // the giant cover leans a little towards the pointer
+    let raf = 0;
+    el.stage.addEventListener('pointermove', (e) => {
+      if (el.stage.dataset.cover !== 'on' || raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        const r = el.stage.getBoundingClientRect();
+        el.art.style.setProperty('--tx', (((e.clientX - r.left) / r.width) * 2 - 1).toFixed(3));
+        el.art.style.setProperty('--ty', (((e.clientY - r.top) / r.height) * 2 - 1).toFixed(3));
+      });
+    });
+    el.stage.addEventListener('pointerleave', () => {
+      el.art.style.setProperty('--tx', '0');
+      el.art.style.setProperty('--ty', '0');
+    });
+  }
   el.btnAmbient.addEventListener('click', toggleAmbient);
   el.btnLib.addEventListener('click', toggleLib);
   el.closeLib.addEventListener('click', closeLib);
@@ -2152,6 +2530,7 @@ function bindUI() {
     switch (e.key) {
       case ' ': e.preventDefault(); togglePlay(); break;
       case 'a': case 'A': toggleAmbient(); break;
+      case 'o': case 'O': toggleCover(); break;
       case 'i': case 'I': pwa?.install(); break;
       case 'n': case 'N': nextLyricsVersion(); break;
       case 'h': case 'H': toggleLib(); break;
@@ -2161,7 +2540,7 @@ function bindUI() {
       case 's': case 'S': case '/': e.preventDefault(); openSearch(); break;
       case 'b': case 'B': el.beatMenu.hidden = !el.beatMenu.hidden; break;
       case 'l': case 'L': el.btnLayout.click(); break;
-      case 'w': case 'W': { const order = ['pop', 'fisheye', 'lines']; cfg.view = order[(order.indexOf(cfg.view) + 1) % 3]; saveCfg(); applyCfg(); toast({ pop: 'Word pop view', fisheye: 'Fisheye view', lines: 'Full lines view' }[cfg.view]); break; }
+      case 'w': case 'W': { const order = ['pop', 'fisheye', 'lines', 'credits', 'drum', 'karaoke']; cfg.view = order[(order.indexOf(cfg.view) + 1) % order.length]; saveCfg(); applyCfg(); toast({ pop: 'Word pop view', fisheye: 'Fisheye view', lines: 'Full lines view', credits: 'Credits view', drum: 'Drum view', karaoke: 'Karaoke view' }[cfg.view]); break; }
       case '[': nudgeOffset(-250); break;
       case ']': nudgeOffset(250); break;
       case 'ArrowRight': skip(1); break;
