@@ -1,7 +1,7 @@
 // Lumen service worker: lets the app start instantly and even offline, while always preferring fresh code.
 // Spotify, lyrics and translation requests are never touched: they must always go to the network.
 
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL_CACHE = `lumen-shell-${VERSION}`;
 const FONT_CACHE = `lumen-fonts-${VERSION}`;
 
@@ -19,8 +19,10 @@ const SHELL = [
   '/js/demo.js',
   '/js/emoji.js',
   '/js/library.js',
+  '/js/looks.js',
   '/js/lrclib.js',
   '/js/lyrics.js',
+  '/js/mediasession.js',
   '/js/palette.js',
   '/js/pwa.js',
   '/js/spotify.js',

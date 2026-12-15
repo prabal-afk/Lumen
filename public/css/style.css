@@ -525,6 +525,17 @@ body[data-reduce='on'] .stage[data-cover='on'] #art { transform: none; animation
 .acc-reset { margin-top: 20px; font-size: 13px; }
 .hint { margin-top: 10px; font-size: 12.5px; line-height: 1.45; color: var(--dim); }
 
+/* ---------- dialogs and looks ---------- */
+.dlg-field { width: 100%; margin-top: 14px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--glass-edge); background: rgb(255 255 255 / 0.07); color: var(--text); font: 500 15px var(--ui); outline: none; resize: vertical; }
+.dlg-field:focus { border-color: rgb(var(--c1) / 0.8); box-shadow: 0 0 0 4px rgb(var(--c1) / 0.18); }
+textarea.dlg-field { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; word-break: break-all; line-height: 1.45; }
+.dlg-row { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
+.dlg-err { margin-top: 10px; font-size: 13px; color: #ff9aa8; }
+.chips .chip.mine::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; background: rgb(var(--c1)); vertical-align: 1px; }
+.looks-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.looks-actions .ghost { padding: 9px 14px; font-size: 13.5px; }
+.looks-actions .ghost[disabled] { opacity: 0.4; pointer-events: none; }
+
 /* ---------- smooth mode: lighter effects for slower screens ---------- */
 body.lite .grain { display: none; }
 body.lite .line { filter: none; transition: transform 0.45s ease, opacity 0.45s; }

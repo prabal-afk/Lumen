@@ -8,6 +8,8 @@ Glowing, word-by-word synced lyrics for whatever you're playing on Spotify. Buil
 - Animated gradient that swells on the beat
 - Full screen, song search, playlists, volume, play/pause/skip/seek
 - Word pop view: one glowing word at a time, with the previous and next word small above and below, plus six animation styles (pop, bounce, wave, glitch, soft fade, typewriter)
+- Looks: one-tap style bundles (Classic, Cinema, Bedside, Karaoke, Neon, Collage, Vinyl, plus your own), saved on your device and shareable as a short code or link; `K` flips through them
+- Keeps the screen awake in ambient mode (or while music plays, or never), and shows the song on your lock screen / responds to keyboard media keys (Customise → Screen & lock screen)
 - Album cover view: a song with no lyrics shows its cover giant (three styles: sleeve with a record peeking out, poster, plain), and any song can opt in with the picture button or the `O` key, or the whole library can use it from Customise
 - New lyric views: Credits (steady scroll), Drum (a turning cylinder) and Karaoke (a bouncing ball and word fill); new backgrounds: Particles and Vinyl
 - A tidier Customise panel: collapsible sections with live summaries, controls that appear only when they apply, and a reset for each section
@@ -91,6 +93,7 @@ Audio is analysed live in the browser. It is never recorded, stored or sent anyw
 | [ and ] | Nudge lyric timing 0.25s earlier / later |
 | Left / Right | Previous / next song |
 | W | Cycle the lyrics view: word pop, fisheye, full lines, credits, drum, karaoke |
+| K | Flip to the next look |
 | O | Show the album cover (or the lyrics) for the current song |
 | A | Ambient mode (clock, art, slow background) |
 | H | Favourites and recent songs |

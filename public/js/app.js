@@ -10,6 +10,8 @@ import { translateLines } from './translate.js';
 import { PlaybackClock } from './clock.js';
 import { emojiFor } from './emoji.js';
 import { initPwa } from './pwa.js';
+import { createMediaSession } from './mediasession.js';
+import * as lk from './looks.js';
 import * as lib from './library.js';
 
 const $ = (s) => document.querySelector(s);
@@ -106,6 +108,50 @@ function toast(msg, ms = 3600) {
 
 const clock = new PlaybackClock();
 
+// Lock screen and media keys: they drive the same controls as the on-screen buttons.
+const media = createMediaSession({
+  play: () => !S.playing && togglePlay(),
+  pause: () => S.playing && togglePlay(),
+  next: () => skip(1),
+  prev: () => skip(-1),
+  seek: (ms) => seekTo(ms),
+  seekBy: (d) => seekTo(currentPos() + d),
+});
+// "Automatic" is on for computers and off for touch screens: on a phone that also plays Spotify, the silent
+// sound these controls need could make Android pause Spotify.
+const mediaWanted = () => cfg.media === 'on' || (cfg.media === 'auto' && matchMedia('(pointer: fine)').matches && !matchMedia('(pointer: coarse)').matches);
+
+// Keep the screen awake (a bedside clock should not go dark).
+let wakeLock = null;
+let wakeNoted = false;
+async function updateWakeLock() {
+  const want = !document.hidden && ((cfg.awake === 'ambient' && S.ambient) || (cfg.awake === 'playing' && S.playing));
+  if (!want) {
+    const w = wakeLock;
+    wakeLock = null;
+    if (w) w.release().catch(() => {});
+    return;
+  }
+  if (wakeLock) return;
+  if (!('wakeLock' in navigator)) {
+    if (!wakeNoted) {
+      wakeNoted = true;
+      // after the ambient-mode tip, which would otherwise cover it
+      setTimeout(() => S.ambient && toast('This browser can’t keep the screen awake.', 4500), 3500);
+    }
+    return;
+  }
+  try {
+    const w = await navigator.wakeLock.request('screen');
+    wakeLock = w;
+    w.addEventListener('release', () => {
+      if (wakeLock === w) wakeLock = null; // the browser let go (tab hidden, low battery)
+    });
+  } catch {
+    /* refused (battery saver, or the page isn't visible): quietly carry on */
+  }
+}
+
 function currentPos() {
   const tr = S.track;
   let p = clock.pos();
@@ -122,6 +168,9 @@ function currentPos() {
 function syncPlayIcon() {
   el.btnPlay.classList.toggle('playing', S.playing);
   document.body.dataset.playing = String(!!S.playing);
+  media.setPlaying(S.playing);
+  if (S.track) media.setPosition(currentPos(), S.track.durationMs);
+  updateWakeLock();
 }
 
 function handleErr(e) {
@@ -763,6 +812,7 @@ function setIdle() {
   el.artist.textContent = '';
   el.art.classList.remove('loaded');
   clearLyrics('Start a song in Spotify, or search for one.');
+  media.setTrack(null);
   S.coverOver = null;
   setLyricState('idle');
   document.title = 'Lumen';
@@ -770,6 +820,9 @@ function setIdle() {
 
 async function setTrack(st) {
   S.track = st;
+  media.setTrack(st);
+  media.setPlaying(S.playing);
+  media.setPosition(currentPos(), st.durationMs);
   loadOffsetFor(st.id);
   refreshTiming();
   S.lastSeekV = -1;
@@ -834,6 +887,7 @@ function applyPlayback(st, rtt) {
     S.track.durationMs = st.durationMs;
   }
   scheduleEndPoll();
+  if (S.track) media.setPosition(currentPos(), S.track.durationMs);
   if (st.volume != null && performance.now() - S.volTouched > 3500) {
     S.volume = st.volume;
     el.volume.value = st.volume;
@@ -875,6 +929,7 @@ async function poll() {
 
 function seekTo(ms) {
   clock.snap(Math.max(0, ms), S.playing);
+  if (S.track) media.setPosition(clock.pos(), S.track.durationMs);
   if (S.sync.on) syncAlign((clock.pos() + S.offsetMs) / 1000);
   if (S.demo) return;
   sp.seek(ms).then(() => setTimeout(poll, 600)).catch(handleErr);
@@ -1540,6 +1595,8 @@ const DEFAULTS = {
   align: 'auto',
   view: 'pop', // pop = one word at a time, fisheye = lens of words, lines = classic, credits, drum, karaoke
   emoji: 'on', // emoji stickers beside matching words
+  awake: 'ambient', // keep the screen on: ambient, playing or off
+  media: 'auto', // lock-screen and media-key controls: auto, on or off
   cover: 'auto', // album cover view: auto = songs without lyrics, all, or off
   coverStyle: 'sleeve', // sleeve (record behind the cover), poster or plain
   area: 1.25, // size of the area the lyrics are shown in
@@ -1617,7 +1674,7 @@ function saveCfg() {
 const hexToRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const effectivePalette = () => (cfg.colorMode === 'custom' ? cfg.custom.map(hexToRgb) : S.albumColors);
 
-const ui = { chips: {}, sliders: {}, swatches: [], customBox: null, sections: [], subs: [], songCover: [] };
+const ui = { chips: {}, sliders: {}, swatches: [], customBox: null, sections: [], subs: [], songCover: [], looksRow: null, lookDelete: null };
 
 function applyLite() {
   const on = cfg.perf === 'smooth' || (cfg.perf === 'auto' && S.autoLite);
@@ -1693,6 +1750,8 @@ function applyCfg() {
   }
   layoutScroll(true);
   updateCover();
+  media.setEnabled(mediaWanted());
+  updateWakeLock();
   refreshStyleUI();
 }
 
@@ -1709,10 +1768,302 @@ function refreshStyleUI() {
   ui.subs.forEach(({ d, showIf }) => d.classList.toggle('hide', !showIf()));
   ui.sections.forEach((x) => (x.sumEl.textContent = x.summary()));
   refreshCoverSong();
+  renderLooks();
 }
 
 const VIEWS = [['pop', 'Word pop'], ['fisheye', 'Fisheye'], ['lines', 'Full lines'], ['credits', 'Credits'], ['drum', 'Drum'], ['karaoke', 'Karaoke']];
 const PANEL_KEY = 'lumen.panel.open';
+
+// ---------- looks ----------
+
+const BUILTIN_LOOKS = [
+  { id: 'b-classic', name: 'Classic', values: { view: 'lines', pstyle: 'pop', font: 'bricolage', bg: 'flow' } },
+  { id: 'b-cinema', name: 'Cinema', values: { view: 'pop', pstyle: 'fade', font: 'playfair', size: 1.15, bg: 'spotlight', glow: 0.8, speed: 0.6, emoji: 'off' } },
+  { id: 'b-bedside', name: 'Bedside', values: { view: 'lines', font: 'dm', size: 0.95, bg: 'solid', speed: 0.4, glow: 0.7, beat: 0.4, ambFont: 'elegant', ambSec: 'on', ambArt: 'off' } },
+  { id: 'b-karaoke', name: 'Karaoke', values: { view: 'karaoke', font: 'righteous', bg: 'particles', glow: 1.2, beat: 1.2 } },
+  { id: 'b-neon', name: 'Neon', values: { view: 'pop', pstyle: 'glitch', font: 'syne', bg: 'aurora', glow: 1.4, beat: 1.2, emoji: 'on' } },
+  { id: 'b-collage', name: 'Collage', values: { view: 'fisheye', feBox: 'on', emoji: 'on', font: 'bricolage', bg: 'flow' } },
+  { id: 'b-vinyl', name: 'Vinyl', values: { view: 'drum', font: 'playfair', size: 0.95, bg: 'vinyl', cover: 'auto', coverStyle: 'sleeve' } },
+];
+
+// What a look is allowed to contain. Anything else in a shared code is thrown away.
+const lookNum = (min, max) => (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : undefined;
+};
+const lookEnum = (list) => (v) => (typeof v === 'string' && list.includes(v) ? v : undefined);
+const ON_OFF = ['on', 'off'];
+const LOOK_SCHEMA = {
+  view: lookEnum(VIEWS.map((x) => x[0])),
+  pstyle: lookEnum(PSTYLES.map((x) => x[0])),
+  emoji: lookEnum(ON_OFF),
+  font: lookEnum(Object.keys(FONTS)),
+  size: lookNum(0.7, 2),
+  area: lookNum(0.8, 1.5),
+  align: lookEnum(['auto', 'left', 'center']),
+  feSize: lookNum(0.6, 1.6),
+  feLens: lookNum(0.25, 0.8),
+  feGap: lookNum(0.6, 1.5),
+  feSpread: lookNum(0, 1.6),
+  feEmoji: lookNum(0.5, 1.5),
+  feBox: lookEnum(ON_OFF),
+  feDepth: lookEnum(['1', '2']),
+  cover: lookEnum(['auto', 'all', 'off']),
+  coverStyle: lookEnum(COVER_STYLES.map((x) => x[0])),
+  bg: lookEnum(BACKGROUNDS.map((x) => x[0])),
+  colorMode: lookEnum(['album', 'custom']),
+  custom: (v) => (Array.isArray(v) && v.length === 4 && v.every((c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)) ? v.map((c) => c.toLowerCase()) : undefined),
+  beat: lookNum(0, 2),
+  speed: lookNum(0.3, 2),
+  glow: lookNum(0, 2),
+  ambFont: lookEnum(['elegant', 'thin', 'wide', 'mono', 'bold']),
+  ambSize: lookNum(0.6, 1.5),
+  ambDate: lookEnum(ON_OFF),
+  ambSec: lookEnum(ON_OFF),
+  ambArt: lookEnum(ON_OFF),
+};
+
+const defaultsPick = () => lk.pick(DEFAULTS);
+const allLooks = () => [...BUILTIN_LOOKS, ...lk.loadLooks().map((l) => ({ ...l, mine: true }))];
+const lookValues = (look) => ({ ...defaultsPick(), ...lk.sanitize(look.values, LOOK_SCHEMA) });
+const lookMatches = (look) => {
+  const v = lookValues(look);
+  return lk.LOOK_KEYS.every((k) => JSON.stringify(cfg[k]) === JSON.stringify(v[k]));
+};
+const currentLook = () => allLooks().find(lookMatches) || null;
+
+function applyLook(look, quiet = false) {
+  const v = lookValues(look);
+  for (const k of lk.LOOK_KEYS) cfg[k] = Array.isArray(v[k]) ? v[k].slice() : v[k];
+  saveCfg();
+  applyCfg();
+  if (!quiet) toast(`Look: ${look.name}`);
+}
+
+// A small, reusable dialog. Resolves with the typed text, a button's value, or null if dismissed.
+function dialog({ title, text, error, input, buttons }) {
+  return new Promise((resolve) => {
+    const ov = document.getElementById('dlgOv');
+    const card = document.getElementById('dlgCard');
+    card.textContent = '';
+    const h = document.createElement('h2');
+    h.textContent = title;
+    card.append(h);
+    if (text) {
+      const p = document.createElement('p');
+      p.className = 'lead';
+      p.textContent = text;
+      card.append(p);
+    }
+    let field = null;
+    if (input) {
+      field = document.createElement(input.multiline ? 'textarea' : 'input');
+      field.className = 'dlg-field';
+      if (!input.multiline) field.type = 'text';
+      else field.rows = 4;
+      field.value = input.value || '';
+      field.placeholder = input.placeholder || '';
+      field.readOnly = !!input.readonly;
+      field.maxLength = input.maxLength || 6000;
+      field.spellcheck = false;
+      field.autocomplete = 'off';
+      card.append(field);
+    }
+    if (error) {
+      const er = document.createElement('p');
+      er.className = 'dlg-err';
+      er.textContent = error;
+      card.append(er);
+    }
+    const row = document.createElement('div');
+    row.className = 'row dlg-row';
+    const result = (b) => (b.value === 'input' ? (field ? field.value : '') : b.value);
+    const finish = (v) => {
+      ov.hidden = true;
+      document.removeEventListener('keydown', onKey, true);
+      resolve(v);
+    };
+    buttons.forEach((b) => {
+      const btn = document.createElement('button');
+      btn.className = b.primary ? 'primary' : 'ghost';
+      btn.textContent = b.label;
+      btn.addEventListener('click', async () => {
+        if (b.keep) return b.keep(field);
+        finish(result(b));
+      });
+      row.append(btn);
+    });
+    card.append(row);
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(null);
+      } else if (e.key === 'Enter' && field && !input.multiline) {
+        const main = buttons.find((b) => b.primary && !b.keep);
+        if (main) {
+          e.preventDefault();
+          e.stopPropagation();
+          finish(result(main));
+        }
+      }
+    }
+    document.addEventListener('keydown', onKey, true);
+    ov.hidden = false;
+    (field || row.querySelector('button')).focus();
+    if (field && input.select) field.select();
+  });
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const t = document.createElement('textarea');
+    t.value = text;
+    document.body.append(t);
+    t.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      /* ignore */
+    }
+    t.remove();
+    return ok;
+  }
+}
+
+function renderLooks() {
+  if (!ui.looksRow) return;
+  const cur = currentLook();
+  ui.looksRow.textContent = '';
+  allLooks().forEach((l) => {
+    const b = document.createElement('button');
+    b.className = `chip${l.mine ? ' mine' : ''}`;
+    b.textContent = l.name;
+    b.setAttribute('aria-pressed', String(cur?.id === l.id));
+    b.addEventListener('click', () => applyLook(l));
+    ui.looksRow.append(b);
+  });
+  if (ui.lookDelete) ui.lookDelete.disabled = !(cur && cur.mine);
+}
+
+async function saveLookFlow() {
+  const cur = currentLook();
+  const name = await dialog({
+    title: 'Save this look',
+    text: 'It keeps your lyrics view, font, colours, background and cover settings, so you can come back to them in one tap.',
+    input: { value: cur?.mine ? cur.name : '', placeholder: 'e.g. Late night', maxLength: 40, select: true },
+    buttons: [{ label: 'Cancel', value: null }, { label: 'Save', value: 'input', primary: true }],
+  });
+  const clean = lk.cleanName(name);
+  if (!clean) return;
+  const list = lk.loadLooks();
+  const values = lk.pick(cfg);
+  const at = list.findIndex((l) => l.name.toLowerCase() === clean.toLowerCase());
+  if (at >= 0) list[at] = { ...list[at], name: clean, values };
+  else list.push({ id: `u${Date.now().toString(36)}`, name: clean, values });
+  lk.saveLooks(list);
+  renderLooks();
+  refreshStyleUI();
+  toast(`Saved “${clean}”.`);
+}
+
+async function shareLookFlow() {
+  const name = currentLook()?.name || 'My look';
+  const code = await lk.encodeLook(name, lk.diff(lk.pick(cfg), defaultsPick()));
+  const link = `${location.origin}/?look=${code}`;
+  await dialog({
+    title: 'Share this look',
+    text: 'Send this code. They paste it into Customise → Looks → Import, or open the link. It holds only style settings: no music, no account.',
+    input: { value: code, readonly: true, multiline: true, select: true },
+    buttons: [
+      { label: 'Copy code', keep: async () => toast((await copyText(code)) ? 'Code copied.' : 'Select the code and copy it.') },
+      { label: 'Copy link', keep: async () => toast((await copyText(link)) ? 'Link copied.' : 'Select the link and copy it.') },
+      { label: 'Done', value: true, primary: true },
+    ],
+  });
+}
+
+// Add a look someone shared, make it ours and switch to it. Throws if there is nothing usable inside.
+function installLook({ name, values }) {
+  const clean = lk.sanitize(values, LOOK_SCHEMA);
+  if (!Object.keys(clean).length) throw new Error('That look has no settings Lumen understands.');
+  const list = lk.loadLooks();
+  const base = lk.cleanName(name) || 'Shared look';
+  let n = base;
+  for (let i = 2; list.some((l) => l.name.toLowerCase() === n.toLowerCase()); i++) n = `${base} (${i})`;
+  const look = { id: `u${Date.now().toString(36)}`, name: n, values: { ...defaultsPick(), ...clean } };
+  list.push(look);
+  lk.saveLooks(list);
+  applyLook(look, true);
+  renderLooks();
+  toast(`Look “${n}” added and applied.`);
+}
+
+async function importLookFlow() {
+  let error = '';
+  for (;;) {
+    const text = await dialog({
+      title: 'Import a look',
+      text: 'Paste a look code or link.',
+      error,
+      input: { value: '', multiline: true, placeholder: 'L2.…', maxLength: 4000 },
+      buttons: [{ label: 'Cancel', value: null }, { label: 'Import', value: 'input', primary: true }],
+    });
+    if (text === null) return;
+    try {
+      installLook(await lk.decodeLook(text));
+      return;
+    } catch (e) {
+      error = e.message;
+    }
+  }
+}
+
+async function deleteLookFlow() {
+  const cur = currentLook();
+  if (!cur || !cur.mine) return;
+  const ok = await dialog({
+    title: `Delete “${cur.name}”?`,
+    text: 'Your current settings stay as they are.',
+    buttons: [{ label: 'Keep it', value: false }, { label: 'Delete', value: true, primary: true }],
+  });
+  if (!ok) return;
+  lk.saveLooks(lk.loadLooks().filter((l) => l.id !== cur.id));
+  renderLooks();
+  refreshStyleUI();
+  toast('Look deleted.');
+}
+
+// Someone sent a link like /?look=L2.… : ask before changing anything.
+async function handleLookLink() {
+  const u = new URL(location.href);
+  const raw = u.searchParams.get('look');
+  if (!raw) return;
+  u.searchParams.delete('look');
+  history.replaceState(null, '', u);
+  try {
+    const found = await lk.decodeLook(`?look=${raw}`);
+    const ok = await dialog({
+      title: `Try the look “${found.name}”?`,
+      text: 'Someone shared this style with you. It only changes how Lumen looks, and you can switch back from Customise.',
+      buttons: [{ label: 'No thanks', value: false }, { label: 'Add and apply', value: true, primary: true }],
+    });
+    if (ok) installLook(found);
+  } catch (e) {
+    toast('That look link couldn’t be read.');
+  }
+}
+
+function cycleLook() {
+  const list = allLooks();
+  const cur = currentLook();
+  const i = cur ? list.findIndex((l) => l.id === cur.id) : -1;
+  applyLook(list[(i + 1) % list.length]);
+}
 
 function buildStylePanel() {
   const body = el.styleBody;
@@ -1819,6 +2170,32 @@ function buildStylePanel() {
     }
   };
 
+  // ---- 0. Looks ----
+  const gLk = section('looks', 'Looks', [], () => currentLook()?.name || 'Custom');
+  let d = sub(gLk, 'Pick a look');
+  ui.looksRow = document.createElement('div');
+  ui.looksRow.className = 'chips looks-row';
+  d.append(ui.looksRow);
+  d = sub(gLk, 'Make it yours');
+  {
+    const row = document.createElement('div');
+    row.className = 'looks-actions';
+    const mk = (text, fn) => {
+      const b = document.createElement('button');
+      b.className = 'ghost';
+      b.textContent = text;
+      b.addEventListener('click', fn);
+      row.append(b);
+      return b;
+    };
+    mk('Save current look…', saveLookFlow);
+    mk('Share…', shareLookFlow);
+    mk('Import…', importLookFlow);
+    ui.lookDelete = mk('Delete', deleteLookFlow);
+    d.append(row);
+    hint(d, 'A look is your lyrics view, font, colours, background and cover settings in one tap. Press K to flip through them.');
+  }
+
   // ---- 1. Lyrics ----
   const gLy = section(
     'lyrics',
@@ -1826,7 +2203,7 @@ function buildStylePanel() {
     ['view', 'pstyle', 'emoji', 'feSize', 'feLens', 'feGap', 'feSpread', 'feEmoji', 'feBox', 'feDepth', 'size', 'area', 'font', 'align'],
     () => `${label(VIEWS, cfg.view)} · ${FONTS[cfg.font]?.label || ''}`
   );
-  let d = sub(gLy, 'View');
+  d = sub(gLy, 'View');
   chipRow(d, 'view', VIEWS);
   d = sub(gLy, 'Size');
   slider(d, 'size', 'Text size', 0.7, 2, 0.05, pct);
@@ -1996,7 +2373,16 @@ function buildStylePanel() {
     refreshTiming();
   }
 
-  // ---- 6. Comfort and speed ----
+  // ---- 6. Screen and lock screen ----
+  const gDv = section('device', 'Screen & lock screen', ['awake', 'media'], () => `Screen on: ${{ ambient: 'ambient mode', playing: 'while playing', off: 'never' }[cfg.awake]} · Media keys: ${{ auto: 'automatic', on: 'on', off: 'off' }[cfg.media]}`);
+  d = sub(gDv, 'Keep the screen on');
+  chipRow(d, 'awake', [['ambient', 'In ambient mode'], ['playing', 'While music plays'], ['off', 'Never']]);
+  hint(d, 'Stops the screen dimming and sleeping, so a bedside clock stays lit. Uses a little more battery.');
+  d = sub(gDv, 'Lock screen & media keys');
+  chipRow(d, 'media', [['auto', 'Automatic'], ['on', 'On'], ['off', 'Off']]);
+  hint(d, 'Shows the song on your lock screen or in your browser’s media controls, and lets your keyboard’s media keys control Spotify. To do that it plays a silent sound. Automatic turns it on for computers and off for touch screens, because on a phone that also plays Spotify the silent sound can make Android pause Spotify.');
+
+  // ---- 7. Comfort and speed ----
   const gCm = section('comfort', 'Comfort & speed', ['contrast', 'reduce', 'perf'], () => `${cfg.contrast === 'high' ? 'High contrast' : 'Normal contrast'} · ${cfg.reduce === 'on' ? 'Reduced motion' : 'Full motion'}`);
   d = sub(gCm, 'Accessibility');
   chipRow(d, 'contrast', [['normal', 'Normal contrast'], ['high', 'High contrast']]);
@@ -2036,7 +2422,9 @@ function buildStylePanel() {
   } catch {
     /* ignore */
   }
-  openSection(saved === null ? 'lyrics' : saved || null, true);
+  openSection(saved === null ? 'looks' : saved || null, true);
+  renderLooks();
+  ui.sections.forEach((x) => (x.sumEl.textContent = x.summary()));
 }
 
 function openStyle() {
@@ -2400,6 +2788,7 @@ function bindUI() {
     S.kbKey = '';
   });
   document.addEventListener('visibilitychange', () => {
+    updateWakeLock(); // a screen lock is released when the tab is hidden, so take it again on return
     if (!document.hidden && !S.demo && sp.isSignedIn()) poll();
   });
   addEventListener('online', () => !S.demo && sp.isSignedIn() && poll());
@@ -2531,6 +2920,7 @@ function bindUI() {
       case ' ': e.preventDefault(); togglePlay(); break;
       case 'a': case 'A': toggleAmbient(); break;
       case 'o': case 'O': toggleCover(); break;
+      case 'k': case 'K': cycleLook(); break;
       case 'i': case 'I': pwa?.install(); break;
       case 'n': case 'N': nextLyricsVersion(); break;
       case 'h': case 'H': toggleLib(); break;
@@ -2631,6 +3021,7 @@ async function boot() {
   applyPalette(DEFAULT_PALETTE);
   bindUI();
   pwa = initPwa({ toast });
+  handleLookLink();
   applyLayout();
   buildStylePanel();
   applyCfg();
