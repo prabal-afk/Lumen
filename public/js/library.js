@@ -22,8 +22,14 @@ const FAVS = 'lumen.favs';
 const MAX_HISTORY = 40;
 const MAX_FAVS = 300;
 
-export const getHistory = () => read(HISTORY, []);
-export const getFavs = () => read(FAVS, []);
+// Saved lists must be arrays: anything else (a damaged or hand-edited value) reads as empty.
+const readList = (key) => {
+  const v = read(key, []);
+  return Array.isArray(v) ? v : [];
+};
+
+export const getHistory = () => readList(HISTORY);
+export const getFavs = () => readList(FAVS);
 
 function entry(t, colors) {
   const art = t.artSmall || t.art || '';
@@ -47,7 +53,7 @@ export function recordPlay(t, colors) {
 
 export function updateColors(id, colors) {
   for (const key of [HISTORY, FAVS]) {
-    const list = read(key, []);
+    const list = readList(key);
     const hit = list.find((x) => x.id === id);
     if (hit) {
       hit.colors = colors;
