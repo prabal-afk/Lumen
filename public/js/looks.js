@@ -74,8 +74,10 @@ const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/'
 
 async function pipe(bytes, stream) {
   const w = stream.writable.getWriter();
-  w.write(bytes);
-  w.close();
+  // A corrupt code makes the writing side fail as well as the reading side; the reading side's error is the
+  // one we report, so the writing side's must not be left unhandled.
+  w.write(bytes).catch(() => {});
+  w.close().catch(() => {});
   return new Uint8Array(await new Response(stream.readable).arrayBuffer());
 }
 
